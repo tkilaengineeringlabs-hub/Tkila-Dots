@@ -1,3 +1,4 @@
+import { localizeNotice, t, useLanguage } from './i18n';
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, FileText, Monitor, Terminal } from 'lucide-react';
 import { z } from 'zod';
@@ -17,20 +18,20 @@ export type ComputerToolRenderProps = {
   args?: unknown;
   result?: unknown;
 };
-const labels: Record<string, string> = {
-  navigate: 'Opening website',
-  snapshot: 'Inspecting browser',
-  read: 'Reading page',
-  screenshot: 'Viewing browser',
-  click: 'Clicking in browser',
-  type: 'Typing in browser',
-  key: 'Using keyboard',
-  scroll: 'Scrolling page',
-  files_write: 'Saving file',
-  files_read: 'Reading file',
-  files_list: 'Listing files',
-  exec: 'Running terminal command',
-};
+const toolLabels = () => ({
+  navigate: t('computer.opening'),
+  snapshot: t('computer.inspecting'),
+  read: t('computer.readingPage'),
+  screenshot: t('computer.viewing'),
+  click: t('computer.clicking'),
+  type: t('computer.typing'),
+  key: t('computer.usingKeyboard'),
+  scroll: t('computer.scrolling'),
+  files_write: t('computer.savingFile'),
+  files_read: t('computer.readingFile'),
+  files_list: t('computer.listingFiles'),
+  exec: t('computer.runningCommand'),
+});
 export function computerToolResult(raw: unknown): Record<string, unknown> {
   if (typeof raw === 'string') {
     try {
@@ -60,8 +61,10 @@ export function ComputerToolCard({
   running: boolean;
   onExpand?: () => void;
 }) {
+  useLanguage();
   const [screen, setScreen] = useState<z.infer<typeof screenSchema>>();
   const [screenError, setScreenError] = useState('');
+  const labels: Record<string, string> = toolLabels();
   const action = name.replace(/^computer_/, '');
   const data = computerToolResult(result);
   const parameters = computerToolResult(args);
@@ -81,14 +84,14 @@ export function ComputerToolCard({
     !!error ||
     (typeof data.exitCode === 'number' && data.exitCode !== 0);
   const state = interrupted
-    ? 'Interrupted'
+    ? t('computer.interrupted')
     : failed
-      ? 'Needs attention'
+      ? t('computer.needsAttention')
       : complete
-        ? 'Finished'
+        ? t('computer.finished')
         : running
-          ? 'Working'
-          : 'Interrupted';
+          ? t('computer.active')
+          : t('computer.interrupted');
   const detail =
     typeof parameters.url === 'string'
       ? parameters.url
@@ -121,7 +124,7 @@ export function ComputerToolCard({
             setScreenError(
               cause instanceof Error
                 ? cause.message
-                : 'Computer preview unavailable.',
+                : t('computer.previewError'),
             );
           }
         }
@@ -144,18 +147,21 @@ export function ComputerToolCard({
   return (
     <section
       className={`inline-computer ${showScreen ? 'with-screen' : ''}`}
-      aria-label={`${dotName} computer: ${labels[action] ?? action}`}
+      aria-label={t('computer.cardLabel', {
+        name: dotName,
+        action: labels[action] ?? action,
+      })}
     >
       <header>
         <Icon size={16} aria-hidden="true" />
-        <strong>{labels[action] ?? 'Using computer'}</strong>
+        <strong>{labels[action] ?? t('computer.using')}</strong>
         <span className={failed ? 'tool-state failed' : 'tool-state'}>
           {state}
         </span>
         {onExpand && (
           <button
             type="button"
-            aria-label={`Expand ${dotName} computer`}
+            aria-label={t('computer.expandNamed', { name: dotName })}
             onClick={onExpand}
           >
             <ArrowUpRight size={16} />
@@ -167,10 +173,10 @@ export function ComputerToolCard({
           {detail}
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
-      {interruption && <p role="status">{interruption}</p>}
+      {error && <p role="alert">{localizeNotice(error)}</p>}
+      {interruption && <p role="status">{localizeNotice(interruption)}</p>}
       {action === 'exec' && complete && typeof data.stdout === 'string' && (
-        <pre aria-label="Computer terminal output">
+        <pre aria-label={t('computer.terminalOutput')}>
           {data.stdout.slice(0, 4000)}
         </pre>
       )}
@@ -182,18 +188,18 @@ export function ComputerToolCard({
         <div className="inline-computer-preview">
           <div className="inline-computer-caption">
             <span className="live-indicator" />
-            {dotName}’s computer · Current browser view
+            {t('computer.currentView', { name: dotName })}
           </div>
           {screen && (
             <img
               src={`data:image/png;base64,${screen.base64}`}
-              alt={`Current browser view from ${dotName}'s computer`}
+              alt={t('computer.currentViewAlt', { name: dotName })}
             />
           )}
           {screenError ? (
-            <p role="status">{screenError}</p>
+            <p role="status">{localizeNotice(screenError)}</p>
           ) : (
-            !screen && <p role="status">Connecting to computer…</p>
+            !screen && <p role="status">{t('computer.connecting')}</p>
           )}
           {screen && <div className="inline-computer-url">{screen.url}</div>}
         </div>

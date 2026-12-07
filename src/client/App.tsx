@@ -1,3 +1,17 @@
+import { VirtualOffice } from './virtual-office/VirtualOffice';
+import { RoutineEditor } from './routines/RoutineEditor';
+import { WorkActivity } from './routines/WorkActivity';
+import type { DotRoutine } from '../shared/routines';
+import { TaskComposer } from './tasks/TaskComposer';
+import { TaskView } from './tasks/TaskView';
+import { DotWorkPanel } from './tasks/DotWorkPanel';
+import { dotWorkState } from './tasks/state';
+import { DotCreator } from './dots/DotCreator';
+import { DotMenu } from './dots/DotMenu';
+import { DeleteDot } from './dots/DeleteDot';
+import { ThemeToggle } from './theme/ThemeToggle';
+import { localizeNotice, localizedStatus, t, useLanguage } from './i18n';
+import { LanguageSelector } from './i18n/LanguageSelector';
 import { openPageLink } from './page-navigation';
 import { SpaceNav } from './SpaceNav';
 import { SpaceWorkspace } from './SpaceWorkspace';
@@ -36,17 +50,16 @@ import { Mascot } from './Mascot';
 import { Chat } from './Chat';
 import { ThreadList } from './ThreadList';
 import { ResultPane } from './ResultPane';
-import { TaskRow } from './TaskPresentation';
-import { TaskActions } from './TaskActions';
 import { WorkspaceDialog, type Dialog } from './WorkspaceDialog';
 
 export function App() {
+  useLanguage();
   const [state, setState] = useState<State>();
   const [workspace, setWorkspace] = useState<WorkspaceState>();
   const [selectedDot, setSelectedDot] = useState('');
   const [selectedThread, setSelectedThread] = useState<string>();
-  const [view, rawSetView] = useState<'chat' | 'tasks' | 'memories' | 'space'>(
-    'chat',
+  const [view, rawSetView] = useState<'chat' | 'tasks' | 'memories' | 'space' | 'office'>(
+    () => (/^\/approvals(?:\/|$)/.test(location.pathname) ? 'tasks' : 'chat'),
   );
   const dirtyPage = useRef(false);
   const [spaceId, setSpaceId] = useState('');
@@ -55,8 +68,7 @@ export function App() {
     dirtyPage.current = value;
   }, []);
   const setView = (next: typeof view) => {
-    if (dirtyPage.current && !window.confirm('Leave your unsaved page draft?'))
-      return;
+    if (dirtyPage.current && !window.confirm(t('workspace.leaveDraft'))) return;
     dirtyPage.current = false;
     if (next !== 'space')
       history.replaceState(null, '', location.pathname + location.search);
@@ -70,10 +82,7 @@ export function App() {
       );
       if (!match) return;
       if (dirtyPage.current && location.hash === acceptedHash) return;
-      if (
-        dirtyPage.current &&
-        !window.confirm('Leave your unsaved page draft?')
-      ) {
+      if (dirtyPage.current && !window.confirm(t('workspace.leaveDraft'))) {
         history.replaceState(null, '', acceptedHash || location.pathname);
         return;
       }
@@ -96,6 +105,8 @@ export function App() {
   const [auth, setAuth] = useState('');
   const [needsAuth, setNeedsAuth] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
+  const [deletingDot, setDeletingDot] = useState<Dot>();
+  const pendingDeletion = useRef<Dot | undefined>(undefined);
   const [mobile, setMobile] = useState(false);
   const [navCollapsed, setNavCollapsed] = useState(false);
   const [pane, setPane] = useState(false);
@@ -105,6 +116,12 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [taskDetail, setTaskDetail] = useState<Detail>();
+  const [routineEditor, setRoutineEditor] = useState<{
+    dot: Dot;
+    routine?: DotRoutine;
+  }>();
+  const [taskComposerDot, setTaskComposerDot] = useState<Dot>();
+  const [selectedDotTaskId, setSelectedDotTaskId] = useState<string>();
   const refresh = useCallback(async () => {
     try {
       const [s, w] = await Promise.all([
@@ -112,15 +129,17 @@ export function App() {
         api<WorkspaceState>('/workspace'),
       ]);
       setState(s);
-      setWorkspace(w);
+      const pending = pendingDeletion.current;
+      setWorkspace(
+        pending && !w.dots.some((item) => item.id === pending.id)
+          ? { ...w, dots: [...w.dots, pending] }
+          : w,
+      );
       setNeedsAuth(false);
       setSelectedDot((previous) => previous || w.dots[0]?.id || '');
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setNeedsAuth(true);
-      else
-        setError(
-          e instanceof Error ? e.message : 'Could not connect to the server.',
-        );
+      else setError(e instanceof Error ? e.message : t('errors.connection'));
     }
   }, []);
   useEffect(() => {
@@ -156,7 +175,7 @@ export function App() {
         setTaskDetail(await api<Detail>(`/tasks/${taskDetail.task.id}`));
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save.');
+      setError(e instanceof Error ? e.message : t('errors.save'));
       return false;
     }
   };
@@ -168,6 +187,7 @@ export function App() {
   );
   const configured = !!workspace && workspace.setup.missing.length === 0;
   const chooseDot = (next: Dot) => {
+    setSelectedDotTaskId(undefined);
     setSelectedDot(next.id);
     setSelectedThread(
       workspace?.conversations.find((item) => item.dotId === next.id)?.id,
@@ -183,7 +203,7 @@ export function App() {
     try {
       const next = await api<Conversation>('/conversations', 'POST', {
         dotId: dot.id,
-        title: text?.slice(0, 80) || 'A new thought',
+        title: text?.slice(0, 80) || t('chat.defaultTitle'),
       });
       await refresh();
       setSelectedThread(next.id);
@@ -192,9 +212,7 @@ export function App() {
       setView('chat');
       setMobile(false);
     } catch (e) {
-      setError(
-        e instanceof Error ? e.message : 'Could not create the conversation.',
-      );
+      setError(e instanceof Error ? e.message : t('errors.createConversation'));
     } finally {
       setBusy(false);
     }
@@ -203,10 +221,9 @@ export function App() {
     return (
       <main className="unlock">
         <Mascot />
-        <h1>Your own little corner.</h1>
-        <p>
-          Enter the owner access token configured on this template’s server.
-        </p>
+        <h1>{t('auth.title')}</h1>
+        <LanguageSelector compact />
+        <p>{t('auth.instructions')}</p>
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -216,51 +233,79 @@ export function App() {
               setError('');
               await refresh();
             } catch (err) {
-              setError(
-                err instanceof Error
-                  ? err.message
-                  : 'Access token was not accepted.',
-              );
+              setError(err instanceof Error ? err.message : t('auth.rejected'));
             }
           }}
         >
           <input
             type="password"
-            aria-label="Owner access token"
+            aria-label={t('auth.token')}
             autoComplete="current-password"
             value={auth}
             onChange={(e) => setAuth(e.target.value)}
             required
           />
-          <button className="primary">Unlock OpenDots</button>
+          <button className="primary">{t('auth.unlock')}</button>
         </form>
         {error && (
           <p className="chat-error" role="alert">
-            {error}
+            {localizeNotice(error)}
           </p>
         )}
-        <p className="muted">The token stays in this tab’s session storage.</p>
+        <p className="muted">{t('auth.storage')}</p>
       </main>
     );
-  if (!state || !workspace || !dot)
+  if (!state || !workspace)
     return (
       <main className="unlock">
         <Mascot state="working" />
-        <h1>Finding your dots…</h1>
+        <h1>{t('workspace.loading')}</h1>
         {error && (
           <>
-            <p className="chat-error">{error}</p>
-            <button onClick={() => void refresh()}>Retry</button>
+            <p className="chat-error">{localizeNotice(error)}</p>
+            <button onClick={() => void refresh()}>{t('common.retry')}</button>
           </>
+        )}
+      </main>
+    );
+  if (!dot)
+    return (
+      <main className="unlock">
+        <Mascot state="idle" />
+        <h1>{t('navigation.dots')}</h1>
+        <button
+          className="primary"
+          onClick={() =>
+            setDialog({ type: 'dot', spaceId: workspace.spaces[0].id })
+          }
+        >
+          {t('creator.create')}
+        </button>
+        {dialog?.type === 'dot' && (
+          <DotCreator
+            spaceId={dialog.spaceId}
+            workspace={workspace}
+            onClose={() => setDialog(undefined)}
+            onSaved={(saved) => {
+              setWorkspace((current) =>
+                current
+                  ? { ...current, dots: [...current.dots, saved] }
+                  : current,
+              );
+              setDialog(undefined);
+              setSelectedDot(saved.id);
+              void refresh();
+            }}
+          />
         )}
       </main>
     );
   const content = (
     <div className={`app template-app ${navCollapsed ? 'nav-collapsed' : ''}`}>
-      <nav className="icon-rail" aria-label="Workspace navigation">
+      <nav className="icon-rail" aria-label={t('navigation.workspace')}>
         <button
           className="rail-brand"
-          aria-label="OpenDots home"
+          aria-label={t('navigation.home')}
           onClick={() => {
             setView('chat');
             setSelectedThread(undefined);
@@ -269,32 +314,37 @@ export function App() {
           o<span>·</span>
         </button>
         <button
-          aria-label={navCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={
+            navCollapsed ? t('navigation.expand') : t('navigation.collapse')
+          }
           onClick={() => setNavCollapsed(!navCollapsed)}
         >
           <PanelLeft size={18} />
         </button>
         <button
-          aria-label="New chat"
+          aria-label={t('navigation.newChat')}
           disabled={!configured}
           onClick={() => void newConversation()}
         >
           <Plus size={19} />
         </button>
         <button
-          aria-label="Open Spaces"
+          aria-label={t('navigation.openSpaces')}
           onClick={() => {
             if (workspace.spaces[0]) openPage(workspace.spaces[0].id);
           }}
         >
           <Folder size={18} />
         </button>
-        <button aria-label="Open activity" onClick={() => setView('tasks')}>
+        <button
+          aria-label={t('navigation.openActivity')}
+          onClick={() => setView('tasks')}
+        >
           <Clock3 size={18} />
         </button>
         <button
           className="rail-settings"
-          aria-label="Open settings"
+          aria-label={t('navigation.openSettings')}
           onClick={() => setDialog({ type: 'settings' })}
         >
           <Settings2 size={18} />
@@ -302,7 +352,7 @@ export function App() {
       </nav>
       <button
         className="mobile-menu icon-button"
-        aria-label="Open navigation"
+        aria-label={t('navigation.open')}
         aria-expanded={mobile}
         aria-controls="workspace-sidebar"
         onClick={() => setMobile(true)}
@@ -312,7 +362,7 @@ export function App() {
       {mobile && (
         <button
           className="nav-scrim"
-          aria-label="Close navigation"
+          aria-label={t('navigation.close')}
           onClick={() => setMobile(false)}
         />
       )}
@@ -341,13 +391,13 @@ export function App() {
           onClick={() => void newConversation()}
         >
           <Plus size={17} />
-          <span>New chat</span>
+          <span>{t('navigation.newChat')}</span>
         </button>
         <div className="spaces-heading nav-label">
-          DOTS
+          {t('navigation.dotHeading')}
           <button
             className="icon-button"
-            aria-label="Create Dot"
+            aria-label={t('navigation.createDot')}
             onClick={() =>
               setDialog({ type: 'dot', spaceId: workspace.spaces[0].id })
             }
@@ -355,7 +405,7 @@ export function App() {
             <Plus size={14} />
           </button>
         </div>
-        <nav className="dots-nav" aria-label="Dots">
+        <nav className="dots-nav" aria-label={t('navigation.dots')}>
           {workspace.dots.map((item) => (
             <div className="dot-nav-row" key={item.id}>
               <button
@@ -365,32 +415,42 @@ export function App() {
                 }
                 onClick={() => chooseDot(item)}
               >
-                <Mascot identity={item.id} name={item.name} small decorative />
+                <Mascot
+                  identity={item.id}
+                  appearance={item.appearance}
+                  state={dotWorkState(
+                    state.tasks.filter((task) => task.dotId === item.id),
+                  )}
+                  name={item.name}
+                  small
+                  decorative
+                />
                 <span>{item.name}</span>
               </button>
-              <button
-                className="icon-button dot-settings"
-                aria-label={`Edit ${item.name} settings`}
-                onClick={() =>
+              <DotMenu
+                dot={item}
+                onEdit={() =>
                   setDialog({ type: 'dot', dot: item, spaceId: item.spaceId })
                 }
-              >
-                <MoreHorizontal size={15} />
-              </button>
+                onDelete={() => {
+                  pendingDeletion.current = item;
+                  setDeletingDot(item);
+                }}
+              />
             </div>
           ))}
         </nav>
         <div className="spaces-heading nav-label">
-          SPACES
+          {t('navigation.spaceHeading')}
           <button
             className="icon-button"
-            aria-label="Create Space"
+            aria-label={t('navigation.createSpace')}
             onClick={() => setDialog({ type: 'space' })}
           >
             <Plus size={14} />
           </button>
         </div>
-        <nav className="spaces-nav" aria-label="Spaces">
+        <nav className="spaces-nav" aria-label={t('navigation.spaces')}>
           {workspace.spaces.map((space) => (
             <SpaceNav
               key={space.id}
@@ -419,11 +479,10 @@ export function App() {
             onNew={() => void newConversation()}
           />
         ) : (
-          <div className="sidebar-empty">
-            Set up text chat to begin a persistent conversation.
-          </div>
+          <div className="sidebar-empty">{t('chat.setupRequired')}</div>
         )}
         <div className="sidebar-bottom">
+          <button className={`nav-item ${view === 'office' ? 'active' : ''}`} onClick={() => { setView('office'); setMobile(false); }}><Monitor size={17}/><span>Virtual Office</span></button>
           <button
             className={`nav-item ${view === 'tasks' ? 'active' : ''}`}
             onClick={() => {
@@ -432,7 +491,16 @@ export function App() {
             }}
           >
             <Clock3 size={17} />
-            <span>Scheduled & activity</span>
+            <span>
+              {t('navigation.activity')}
+              {((state.notifications ?? []).some((n) => !n.readAt) ||
+                (state.approvalPendingCount ?? 0) > 0) && (
+                <i className="work-badge">
+                  {state.approvalPendingCount ||
+                    (state.notifications ?? []).filter((n) => !n.readAt).length}
+                </i>
+              )}
+            </span>
             <small>{state.tasks.length}</small>
           </button>
           <button
@@ -443,7 +511,7 @@ export function App() {
             }}
           >
             <BookOpen size={17} />
-            <span>Memories</span>
+            <span>{t('navigation.memories')}</span>
             <small>{state.memories.length}</small>
           </button>
           <button
@@ -451,7 +519,7 @@ export function App() {
             onClick={() => setDialog({ type: 'settings' })}
           >
             <Settings2 size={17} />
-            <span>Settings & setup</span>
+            <span>{t('navigation.settings')}</span>
           </button>
           <a
             className="nav-item"
@@ -460,11 +528,15 @@ export function App() {
             rel="noreferrer"
           >
             <Code2 size={17} />
-            <span>Make it your own</span>
+            <span>{t('navigation.customize')}</span>
             <ArrowUpRight size={13} />
           </a>
+          <div className="sidebar-preferences">
+            <LanguageSelector compact />
+            <ThemeToggle />
+          </div>
           <div className="version">
-            OPEN SOURCE TEMPLATE <span>v0.1</span>
+            {t('navigation.template')} <span>v0.1</span>
           </div>
         </div>
       </aside>
@@ -472,7 +544,9 @@ export function App() {
         <header className="topbar">
           <button
             className="desktop-nav-toggle document-icon"
-            aria-label={navCollapsed ? 'Show navigation' : 'Hide navigation'}
+            aria-label={
+              navCollapsed ? t('navigation.show') : t('navigation.hide')
+            }
             onClick={() => setNavCollapsed(!navCollapsed)}
           >
             <PanelLeft size={18} />
@@ -481,27 +555,31 @@ export function App() {
             <span>
               {view === 'space'
                 ? workspace.spaces.find((space) => space.id === spaceId)?.name
-                : 'Dots'}
+                : t('navigation.dots')}
             </span>
             <span>/</span>
             <strong>
               {view === 'chat'
                 ? dot.name
                 : view === 'tasks'
-                  ? 'Activity'
+                  ? t('navigation.activityTitle')
                   : view === 'space'
-                    ? 'Pages'
-                    : 'Memories'}
+                    ? t('navigation.pages')
+                    : view === 'office' ? 'Virtual Office' : t('navigation.memories')}
             </strong>
           </div>
           <div className="top-actions">
             <span className="mode-badge">
-              {configured ? 'SELF-HOSTED' : 'SETUP REQUIRED'}
+              {configured
+                ? t('navigation.selfHosted')
+                : t('navigation.setupRequired')}
             </span>
             <button
               className="pause-button"
               aria-label={
-                state.settings.paused ? 'Resume all Dots' : 'Pause all Dots'
+                state.settings.paused
+                  ? t('navigation.resumeAll')
+                  : t('navigation.pauseAll')
               }
               onClick={() =>
                 void mutate('/settings', 'PATCH', {
@@ -510,11 +588,17 @@ export function App() {
               }
             >
               {state.settings.paused ? <Play size={14} /> : <Pause size={14} />}
-              <span>{state.settings.paused ? 'Resume' : 'Pause'}</span>
+              <span>
+                {state.settings.paused ? t('common.resume') : t('common.pause')}
+              </span>
             </button>
             <button
               className="icon-button"
-              aria-label={pane ? 'Hide computer' : 'Show computer'}
+              aria-label={
+                pane
+                  ? t('navigation.hideComputer')
+                  : t('navigation.showComputer')
+              }
               aria-expanded={pane}
               onClick={() => setPane(!pane)}
             >
@@ -524,10 +608,10 @@ export function App() {
         </header>
         {error && (
           <div className="error-banner" role="alert">
-            <span>{error}</span>
+            <span>{localizeNotice(error)}</span>
             <button
               className="icon-button"
-              aria-label="Dismiss error"
+              aria-label={t('navigation.dismissError')}
               onClick={() => setError('')}
             >
               <X size={16} />
@@ -535,11 +619,11 @@ export function App() {
           </div>
         )}
         {state.settings.paused && (
-          <div className="notice">
-            All Dots are paused. Active compute stops and scheduled tasks wait.
-          </div>
+          <div className="notice">{t('workspace.paused')}</div>
         )}
-        {view === 'space' ? (
+        {view === 'office' ? (
+          <VirtualOffice workspace={workspace} state={state} onTask={setTaskComposerDot} onChat={(target, threadId) => { chooseDot(target); setSelectedThread(threadId); }} />
+        ) : view === 'space' ? (
           <SpaceWorkspace
             key={spaceId}
             space={
@@ -567,128 +651,178 @@ export function App() {
         ) : view === 'chat' ? (
           <div className={`chat-workspace ${pane ? 'split' : ''}`}>
             <div className="chat-column">
-              {thread && configured ? (
-                <Chat
-                  key={thread.id}
-                  thread={thread}
-                  dot={dot}
-                  initialPrompt={pendingPrompt}
-                  onConsumed={() => setPendingPrompt(undefined)}
-                  voiceReady={workspace.setup.voice}
-                  calls={workspace.calls.filter(
-                    (call) => call.threadId === thread.id,
-                  )}
-                  paused={state.settings.paused}
-                  onSaved={refresh}
-                  onComputer={() => setPane(true)}
-                  onSchedule={() =>
-                    setDialog({ type: 'schedule', threadId: thread.id })
-                  }
-                />
-              ) : (
-                <div className="new-conversation">
-                  <div className="empty-chat-persona">
-                    <Mascot
-                      identity={dot.id}
-                      name={dot.name}
-                      state={state.settings.paused ? 'paused' : 'idle'}
-                    />
-                    <h2>{dot.name}</h2>
-                    <p>{dot.instructions}</p>
-                    <button
-                      className="text-button"
-                      onClick={() =>
-                        setDialog({ type: 'dot', dot, spaceId: dot.spaceId })
-                      }
-                    >
-                      Edit specialist <MoreHorizontal size={14} />
-                    </button>
-                  </div>
-                  {!configured && (
-                    <div className="setup-card">
-                      <span className="setup-icon">
-                        <Settings2 size={20} />
-                      </span>
-                      <div>
-                        <strong>Connect your Dot</strong>
-                        <p>
-                          Connect your model and conversation service in
-                          Settings to start chatting. Your Spaces and Dot
-                          preferences are ready to use.
-                        </p>
-                        <a
-                          href="https://github.com/CopilotKit/OpenDots/blob/main/docs/SETUP.md"
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Open the setup guide <ArrowUpRight size={12} />
-                        </a>
+              <DotWorkPanel
+                key={dot.id}
+                dot={dot}
+                threadId={thread?.id}
+                tasks={state.tasks.filter((task) => task.dotId === dot.id)}
+                disabled={!configured || state.settings.paused}
+                routines={state.routines ?? []}
+                onSchedule={() => setRoutineEditor({ dot })}
+                onEditRoutine={(routine) => setRoutineEditor({ dot, routine })}
+                onCreate={() => setTaskComposerDot(dot)}
+                onConfigure={() => setDialog({ type: 'settings' })}
+                selectedTaskId={
+                  state.tasks.some(
+                    (task) =>
+                      task.id === selectedDotTaskId && task.dotId === dot.id,
+                  )
+                    ? selectedDotTaskId
+                    : undefined
+                }
+                onSelectTask={setSelectedDotTaskId}
+                settings={state.settings}
+                onChanged={refresh}
+                onChat={async (conversation) => {
+                  await refresh();
+                  setSelectedDot(conversation.dotId);
+                  setSelectedThread(conversation.id);
+                  setPendingPrompt(undefined);
+                  setSelectedDotTaskId(undefined);
+                  setView('chat');
+                }}
+              >
+                {thread && configured ? (
+                  <Chat
+                    agentRuns={(state.agentRuns ?? []).filter(
+                      (r) => r.threadId === thread.id,
+                    )}
+                    key={thread.id}
+                    thread={thread}
+                    dot={dot}
+                    initialPrompt={pendingPrompt}
+                    onConsumed={() => setPendingPrompt(undefined)}
+                    voiceReady={workspace.setup.voice}
+                    calls={workspace.calls.filter(
+                      (call) => call.threadId === thread.id,
+                    )}
+                    paused={
+                      state.settings.paused ||
+                      state.tasks.some(
+                        (task) =>
+                          task.kind === 'dot' &&
+                          task.threadId === thread.id &&
+                          (['running', 'queued'].includes(task.status) ||
+                            task.phase === 'waiting_approval'),
+                      )
+                    }
+                    onSaved={refresh}
+                    onComputer={() => setPane(true)}
+                    onSchedule={() =>
+                      setDialog({ type: 'schedule', threadId: thread.id })
+                    }
+                  />
+                ) : (
+                  <div className="new-conversation">
+                    <div className="empty-chat-persona">
+                      <Mascot
+                        identity={dot.id}
+                        appearance={dot.appearance}
+                        name={dot.name}
+                        state={
+                          state.settings.paused
+                            ? 'paused'
+                            : dotWorkState(
+                                state.tasks.filter(
+                                  (task) => task.dotId === dot.id,
+                                ),
+                              )
+                        }
+                      />
+                      <h2>{dot.name}</h2>
+                      <p>{dot.instructions}</p>
+                      <button
+                        className="text-button"
+                        onClick={() =>
+                          setDialog({ type: 'dot', dot, spaceId: dot.spaceId })
+                        }
+                      >
+                        {t('dots.edit')} <MoreHorizontal size={14} />
+                      </button>
+                    </div>
+                    {!configured && (
+                      <div className="setup-card">
+                        <span className="setup-icon">
+                          <Settings2 size={20} />
+                        </span>
+                        <div>
+                          <strong>{t('chat.connectTitle')}</strong>
+                          <p>{t('chat.connectInstructions')}</p>
+                          <a
+                            href="https://github.com/CopilotKit/OpenDots/blob/main/docs/SETUP.md"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {t('settings.setupGuide')}{' '}
+                            <ArrowUpRight size={12} />
+                          </a>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  <form
-                    className="composer"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void newConversation(prompt);
-                    }}
-                  >
-                    <textarea
-                      aria-label="Start a conversation"
-                      placeholder={
-                        configured
-                          ? `Message ${dot.name}…`
-                          : 'Your first conversation starts after setup.'
-                      }
-                      value={prompt}
-                      maxLength={4000}
-                      onChange={(e) => setPrompt(e.target.value)}
-                      disabled={!configured}
-                    />
-                    <div className="composer-bottom">
-                      <span>
-                        <MessageCircle size={14} />
-                        Text and calls, one continuing conversation
-                      </span>
-                      <button
-                        className="send-button"
-                        aria-label="Start conversation"
-                        disabled={!configured || busy || !prompt.trim()}
-                      >
-                        <ArrowUp size={19} />
-                      </button>
-                    </div>
-                  </form>
-                  <div className="starter-suggestions">
-                    {[
-                      'Help me think this through',
-                      'Research a public page',
-                      'Make a plan I can follow',
-                    ].map((text) => (
-                      <button
-                        key={text}
-                        disabled={!configured}
-                        onClick={() => setPrompt(text)}
-                      >
-                        {text}
-                        <ArrowUpRight size={12} />
-                      </button>
-                    ))}
-                  </div>
-                  <div className="connection-note">
-                    <span
-                      className={`online-dot ${workspace.setup.slack === 'online' ? '' : 'off'}`}
-                    />
-                    Slack · {workspace.setup.slack.replaceAll('_', ' ')}
-                    <button
-                      className="text-button"
-                      onClick={() => setDialog({ type: 'settings' })}
+                    )}
+                    <form
+                      className="composer"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void newConversation(prompt);
+                      }}
                     >
-                      Setup details
-                    </button>
+                      <textarea
+                        aria-label={t('chat.start')}
+                        placeholder={
+                          configured
+                            ? t('chat.placeholder', { name: dot.name })
+                            : t('chat.startAfterSetup')
+                        }
+                        value={prompt}
+                        maxLength={4000}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        disabled={!configured}
+                      />
+                      <div className="composer-bottom">
+                        <span>
+                          <MessageCircle size={14} />
+                          {t('chat.continuity')}
+                        </span>
+                        <button
+                          className="send-button"
+                          aria-label={t('chat.startAction')}
+                          disabled={!configured || busy || !prompt.trim()}
+                        >
+                          <ArrowUp size={19} />
+                        </button>
+                      </div>
+                    </form>
+                    <div className="starter-suggestions">
+                      {[
+                        t('chat.suggestionReflect'),
+                        t('chat.suggestionResearch'),
+                        t('chat.suggestionPlan'),
+                      ].map((text) => (
+                        <button
+                          key={text}
+                          disabled={!configured}
+                          onClick={() => setPrompt(text)}
+                        >
+                          {text}
+                          <ArrowUpRight size={12} />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="connection-note">
+                      <span
+                        className={`online-dot ${workspace.setup.slack === 'online' ? '' : 'off'}`}
+                      />
+                      Slack · {localizedStatus(workspace.setup.slack)}
+                      <button
+                        className="text-button"
+                        onClick={() => setDialog({ type: 'settings' })}
+                      >
+                        {t('settings.details')}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </DotWorkPanel>
             </div>
             {pane && (
               <ResultPane
@@ -705,16 +839,16 @@ export function App() {
           <main className="main-content">
             <div className="page-heading">
               <div>
-                <span className="eyebrow">YOUR WORKSPACE</span>
+                <span className="eyebrow">{t('workspace.heading')}</span>
                 <h1>
                   {view === 'memories'
-                    ? 'Memories'
-                    : 'A little follow-through.'}
+                    ? t('navigation.memories')
+                    : t('tasks.title')}
                 </h1>
                 <p>
                   {view === 'memories'
-                    ? 'Preferences you choose to share with your Dots.'
-                    : 'Scheduled turns run on the server in their original conversation.'}
+                    ? t('memories.description')
+                    : t('tasks.description')}
                 </p>
               </div>
               {view === 'memories' && (
@@ -723,7 +857,7 @@ export function App() {
                   onClick={() => setDialog({ type: 'memory' })}
                 >
                   <Plus size={15} />
-                  Add memory
+                  {t('memories.add')}
                 </button>
               )}
             </div>
@@ -737,19 +871,19 @@ export function App() {
                       <div>
                         <small>
                           {state.settings.memoryAllowed
-                            ? 'Available to permitted Dots'
-                            : 'Memory use disabled'}
+                            ? t('memories.available')
+                            : t('memories.disabled')}
                         </small>
                         <button
                           className="icon-button"
-                          aria-label="Edit memory"
+                          aria-label={t('memories.edit')}
                           onClick={() => setDialog({ type: 'memory', memory })}
                         >
                           <MoreHorizontal size={17} />
                         </button>
                         <button
                           className="icon-button"
-                          aria-label="Delete memory"
+                          aria-label={t('memories.delete')}
                           onClick={() =>
                             void mutate(`/memories/${memory.id}`, 'DELETE', {})
                           }
@@ -763,98 +897,97 @@ export function App() {
                 {!state.memories.length && (
                   <div className="large-empty">
                     <Mascot />
-                    <h2>A little context goes a long way.</h2>
-                    <p>
-                      Add a preference like “Keep my research briefs short.” You
-                      can change or remove it anytime.
-                    </p>
+                    <h2>{t('memories.emptyTitle')}</h2>
+                    <p>{t('memories.emptyDescription')}</p>
                   </div>
                 )}
               </>
             ) : (
               <>
-                <label className="search-box">
-                  <Search size={16} />
-                  <input
-                    aria-label="Search tasks"
-                    placeholder="Find a task…"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                </label>
-                <div className="task-list">
-                  {state.tasks
-                    .filter((task) =>
-                      task.prompt.toLowerCase().includes(search.toLowerCase()),
-                    )
-                    .map((task) => (
-                      <TaskRow
-                        key={task.id}
-                        task={task}
-                        onClick={() =>
-                          void api<Detail>(`/tasks/${task.id}`)
-                            .then(setTaskDetail)
-                            .catch((e) => setError(e.message))
-                        }
+                {!taskDetail && (
+                  <>
+                    <label className="search-box">
+                      <Search size={16} />
+                      <input
+                        aria-label={t('tasks.search')}
+                        placeholder={t('tasks.searchPlaceholder')}
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
                       />
-                    ))}
-                </div>
-                {!state.tasks.length && (
-                  <div className="large-empty">
-                    <Clock3 size={32} />
-                    <h2>Let a thought come back around.</h2>
-                    <p>
-                      Open a conversation and use the clock button to schedule a
-                      server-side task.
-                    </p>
-                  </div>
-                )}
-                {taskDetail && (
-                  <section className="task-detail-card">
-                    <h2>{taskDetail.task.prompt}</h2>
-                    <TaskActions
-                      task={taskDetail.task}
-                      busy={busy}
-                      settings={state.settings}
-                      onAction={(action) =>
-                        void mutate(
-                          `/tasks/${taskDetail.task.id}/actions`,
-                          'POST',
-                          { action },
-                        )
-                      }
-                      onSchedule={async () => {
-                        const raw = window.prompt(
-                          'Repeat interval in minutes (0 removes the schedule)',
-                          String((taskDetail.task.intervalSeconds ?? 0) / 60),
-                        );
-                        if (raw === null) return;
-                        const value = Number(raw);
-                        if (!Number.isFinite(value) || value < 0) {
-                          setError('Enter a valid number of minutes.');
-                          return;
+                    </label>
+                    <WorkActivity
+                      onConversation={(dotId, threadId) => {
+                        const dot = workspace.dots.find((d) => d.id === dotId);
+                        if (dot) {
+                          chooseDot(dot);
+                          setSelectedThread(threadId);
                         }
-                        await mutate(
-                          `/tasks/${taskDetail.task.id}/schedule`,
-                          'PUT',
-                          {
-                            intervalSeconds: value
-                              ? Math.round(value * 60)
-                              : null,
-                          },
+                      }}
+                      state={state}
+                      dots={workspace.dots}
+                      search={search}
+                      onChanged={refresh}
+                      onConnector={(dotId, approvalId) => {
+                        const responsible = workspace.dots.find(
+                          (d) => d.id === dotId,
                         );
+                        if (!responsible) return;
+                        void api<import('../shared/connectors').ConnectorHub>(
+                          `/dots/${dotId}/connectors`,
+                        )
+                          .then((hub) => {
+                            chooseDot(responsible);
+                            const proposal = hub.approvals.find(
+                              (a) => a.id === approvalId,
+                            );
+                            if (proposal?.threadId)
+                              setSelectedThread(proposal.threadId);
+                          })
+                          .catch((e) => setError(e.message));
+                      }}
+                      onEdit={(routine) => {
+                        const responsible = workspace.dots.find(
+                          (dot) => dot.id === routine.dotId,
+                        );
+                        if (responsible)
+                          setRoutineEditor({ dot: responsible, routine });
+                      }}
+                      onTask={(id) => {
+                        void api<Detail>(`/tasks/${id}`)
+                          .then(setTaskDetail)
+                          .catch((error) => setError(error.message));
                       }}
                     />
-                    {taskDetail.task.error && (
-                      <p className="chat-error">{taskDetail.task.error}</p>
+                    {!state.tasks.length &&
+                      !state.routines?.length &&
+                      !state.connectorExecutions?.length && (
+                        <div className="large-empty">
+                          <Clock3 size={32} />
+                          <h2>{t('tasks.emptyTitle')}</h2>
+                          <p>{t('tasks.emptyDescription')}</p>
+                        </div>
+                      )}
+                  </>
+                )}
+                {taskDetail && (
+                  <TaskView
+                    taskId={taskDetail.task.id}
+                    dot={workspace.dots.find(
+                      (item) => item.id === taskDetail.task.dotId,
                     )}
-                    {taskDetail.events.slice(-6).map((event) => (
-                      <p className="muted" key={event.id}>
-                        {event.text}
-                      </p>
-                    ))}
-                    <small>{taskDetail.runs.length} saved runs</small>
-                  </section>
+                    settings={state.settings}
+                    onBack={() => setTaskDetail(undefined)}
+                    onChanged={refresh}
+                    onChat={async (conversation) => {
+                      await refresh();
+                      setSelectedDot(conversation.dotId);
+                      setSelectedThread(conversation.id);
+                      setPendingPrompt(undefined);
+                      setSelectedDotTaskId(undefined);
+                      setTaskDetail(undefined);
+                      setView('chat');
+                    }}
+                  />
                 )}
               </>
             )}
@@ -878,19 +1011,96 @@ export function App() {
           </div>
         )}
       </div>
-      {dialog && (
-        <WorkspaceDialog
-          dialog={dialog}
-          state={state}
+      {routineEditor && (
+        <RoutineEditor
+          dot={routineEditor.dot}
+          routine={routineEditor.routine}
+          onClose={() => setRoutineEditor(undefined)}
+          onSaved={refresh}
+        />
+      )}
+      {taskComposerDot && (
+        <TaskComposer
+          dot={taskComposerDot}
+          settings={state.settings}
+          onClose={() => setTaskComposerDot(undefined)}
+          onCreated={(task) => {
+            setTaskComposerDot(undefined);
+            setSelectedDot(task.dotId!);
+            setSelectedDotTaskId(task.id);
+            if (view !== 'office') setView('chat');
+            void refresh();
+          }}
+        />
+      )}
+      {deletingDot && (
+        <DeleteDot
+          dot={deletingDot}
+          onClose={() => setDeletingDot(undefined)}
+          onDeleted={() => {
+            pendingDeletion.current = undefined;
+            setWorkspace((current) =>
+              current
+                ? {
+                    ...current,
+                    dots: current.dots.filter(
+                      (item) => item.id !== deletingDot.id,
+                    ),
+                  }
+                : current,
+            );
+            if (dot.id === deletingDot.id) {
+              setSelectedDot('');
+              setSelectedThread(undefined);
+              setSelectedDotTaskId(undefined);
+              setView('chat');
+            }
+            setDeletingDot(undefined);
+            void refresh();
+          }}
+        />
+      )}
+      {dialog?.type === 'dot' ? (
+        <DotCreator
+          dot={dialog.dot}
+          spaceId={dialog.spaceId}
           workspace={workspace}
           onClose={() => setDialog(undefined)}
-          mutate={mutate}
+          onSaved={(saved) => {
+            setWorkspace((current) =>
+              current
+                ? {
+                    ...current,
+                    dots: current.dots.some((d) => d.id === saved.id)
+                      ? current.dots.map((d) => (d.id === saved.id ? saved : d))
+                      : [...current.dots, saved],
+                  }
+                : current,
+            );
+            setDialog(undefined);
+            if (!dialog.dot) chooseDot(saved);
+            void refresh();
+          }}
         />
+      ) : (
+        dialog && (
+          <WorkspaceDialog
+            dialog={dialog}
+            state={state}
+            workspace={workspace}
+            onClose={() => setDialog(undefined)}
+            mutate={mutate}
+          />
+        )
       )}
     </div>
   );
   return configured ? (
-    <CopilotKitProvider runtimeUrl="/api/copilotkit" headers={authHeaders()}>
+    <CopilotKitProvider
+      runtimeUrl="/api/copilotkit"
+      headers={authHeaders()}
+      enableInspector={false}
+    >
       {content}
     </CopilotKitProvider>
   ) : (

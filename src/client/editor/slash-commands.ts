@@ -1,3 +1,4 @@
+import { subscribeLanguage, t } from '../i18n';
 import { Extension, type Editor, type Range } from '@tiptap/core';
 import Suggestion, {
   exitSuggestion,
@@ -15,53 +16,88 @@ const command =
   };
 export const blocks: Block[] = [
   {
-    title: 'Text',
-    description: 'Start with a plain paragraph',
+    get title() {
+      return t('blocks.text');
+    },
+    get description() {
+      return t('blocks.textDescription');
+    },
     run: command((e) => e.chain().setParagraph().run()),
   },
   ...([1, 2, 3] as const).map((level) => ({
-    title: `Heading ${level}`,
-    description:
-      level === 1
-        ? 'A large section heading'
+    get title() {
+      return t('blocks.headingLevel', { level });
+    },
+    get description() {
+      return level === 1
+        ? t('blocks.largeHeading')
         : level === 2
-          ? 'A medium section heading'
-          : 'A small section heading',
+          ? t('blocks.mediumHeading')
+          : t('blocks.smallHeading');
+    },
     run: command((e) => e.chain().setHeading({ level }).run()),
   })),
   {
-    title: 'Bullet list',
-    description: 'A simple unordered list',
+    get title() {
+      return t('editor.bulletList');
+    },
+    get description() {
+      return t('blocks.bulletDescription');
+    },
     run: command((e) => e.chain().toggleBulletList().run()),
   },
   {
-    title: 'Numbered list',
-    description: 'An ordered sequence',
+    get title() {
+      return t('editor.numberedList');
+    },
+    get description() {
+      return t('blocks.numberedDescription');
+    },
     run: command((e) => e.chain().toggleOrderedList().run()),
   },
   {
-    title: 'Checklist',
-    description: 'Track things to do',
+    get title() {
+      return t('blocks.checklist');
+    },
+    get description() {
+      return t('blocks.checklistDescription');
+    },
     run: command((e) => e.chain().toggleTaskList().run()),
   },
   {
-    title: 'Quote',
-    description: 'Highlight a passage',
+    get title() {
+      return t('editor.quote');
+    },
+    get description() {
+      return t('blocks.quoteDescription');
+    },
     run: command((e) => e.chain().toggleBlockquote().run()),
   },
   {
-    title: 'Code',
-    description: 'A code block',
+    get title() {
+      return t('blocks.code');
+    },
+    get description() {
+      return t('blocks.codeDescription');
+    },
     run: command((e) => e.chain().toggleCodeBlock().run()),
   },
   {
-    title: 'Divider',
-    description: 'Separate sections',
+    get title() {
+      return t('blocks.divider');
+    },
+    get description() {
+      return t('blocks.dividerDescription');
+    },
     run: command((e) => e.chain().setHorizontalRule().run()),
   },
   {
-    title: 'Table',
-    description: 'Three columns with a header',
+    get title() {
+      return t('blocks.table');
+    },
+    get description() {
+      return t('blocks.tableDescription');
+    },
     run: command((e) =>
       e.chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
     ),
@@ -87,7 +123,10 @@ export const SlashCommands = Extension.create({
           let menu: HTMLDivElement | undefined;
           let current: SuggestionProps<Block> | undefined;
           let index = 0;
+          let unsubscribe: (() => void) | undefined;
           const close = () => {
+            unsubscribe?.();
+            unsubscribe = undefined;
             menu?.remove();
             menu = undefined;
             const dom = current?.editor.view.dom;
@@ -108,11 +147,11 @@ export const SlashCommands = Extension.create({
             menu.replaceChildren();
             const label = document.createElement('div');
             label.className = 'slash-menu-label';
-            label.textContent = 'INSERT BLOCK';
+            label.textContent = t('blocks.heading');
             menu.append(label);
             if (!props.items.length) {
               const empty = document.createElement('p');
-              empty.textContent = 'No matching blocks';
+              empty.textContent = t('blocks.empty');
               menu.append(empty);
             }
             props.items.forEach((item, i) => {
@@ -154,11 +193,25 @@ export const SlashCommands = Extension.create({
               menu.id = 'document-block-menu';
               menu.className = 'slash-menu';
               menu.setAttribute('role', 'listbox');
-              menu.setAttribute('aria-label', 'Insert block');
+              menu.setAttribute('aria-label', t('blocks.insert'));
               document.body.append(menu);
               props.editor.view.dom.setAttribute('aria-controls', menu.id);
               props.editor.view.dom.setAttribute('aria-autocomplete', 'list');
               document.addEventListener('pointerdown', outside);
+              unsubscribe = subscribeLanguage(() => {
+                if (!current || !menu) return;
+                current = {
+                  ...current,
+                  items: blocks.filter((block) =>
+                    `${block.title} ${block.description}`
+                      .toLowerCase()
+                      .includes(current!.query.toLowerCase()),
+                  ),
+                };
+                index = 0;
+                menu.setAttribute('aria-label', t('blocks.insert'));
+                paint();
+              });
               paint();
             },
             onUpdate: (props) => {

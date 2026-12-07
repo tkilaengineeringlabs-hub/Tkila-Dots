@@ -1,36 +1,41 @@
-const characters = ['blue', 'mint', 'orange', 'purple'] as const;
-
-/** Stable identity keeps each specialist recognizable across views and reloads. */
-function characterFor(identity?: string) {
-  if (!identity) return characters[0];
-  let hash = 0;
-  for (const character of identity)
-    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
-  return characters[hash % characters.length];
-}
-
+import { localizedStatus, useLanguage } from './i18n';
+import type { DotAppearance } from '../shared/dot-appearance';
+import { DotAvatar } from './dots/DotAvatar';
 export function Mascot({
   state = 'idle',
   small = false,
-  identity,
   name = 'Dot',
   decorative = false,
+  appearance,
 }: {
   state?: string;
   small?: boolean;
   identity?: string;
   name?: string;
   decorative?: boolean;
+  appearance?: DotAppearance;
 }) {
+  useLanguage();
   return (
     <span className={`mascot ${state} ${small ? 'small' : ''}`}>
-      <img
-        className="dot-body"
-        src={`/dots/${characterFor(identity)}.png`}
-        alt={decorative ? '' : `${name} is ${state}`}
-        width={512}
-        height={512}
-        draggable={false}
+      <DotAvatar
+        appearance={appearance}
+        size="100%"
+        animated={!small && state !== 'paused'}
+        label={decorative ? undefined : `${name}: ${localizedStatus(state)}`}
+        state={
+          state === 'waiting_approval' || state === 'waiting'
+            ? 'waiting'
+            : state === 'completed' || state === 'success'
+              ? 'success'
+              : state === 'failed' || state === 'error'
+                ? 'error'
+                : state === 'thinking'
+                  ? 'thinking'
+                  : state === 'working'
+                    ? 'working'
+                    : 'idle'
+        }
       />
     </span>
   );

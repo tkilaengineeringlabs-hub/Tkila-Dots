@@ -1,3 +1,4 @@
+import { localizeNotice, t, useLanguage } from './i18n';
 import {
   lazy,
   Suspense,
@@ -52,6 +53,7 @@ export function PageDocument({
   onSettings: () => void;
   onCreateDot: () => void;
 }) {
+  useLanguage();
   const { controller, state } = usePageAutosave(page, onSaved);
   const draft = state.draft!;
   const [source, setSource] = useState(false);
@@ -97,12 +99,7 @@ export function PageDocument({
     URL.revokeObjectURL(url);
   };
   const latest = async () => {
-    if (
-      !window.confirm(
-        'Load the latest saved page and replace this draft? Download your draft first if you want to keep it.',
-      )
-    )
-      return;
+    if (!window.confirm(t('pages.loadLatestConfirm'))) return;
     try {
       controller.receive(
         await api<Page>(`/spaces/${page.spaceId}/pages/${page.id}`),
@@ -111,9 +108,7 @@ export function PageDocument({
       setNotice('');
     } catch (error) {
       setNotice(
-        error instanceof Error
-          ? error.message
-          : 'Could not load the latest page. Your draft is unchanged.',
+        error instanceof Error ? error.message : t('pages.latestError'),
       );
     }
   };
@@ -133,28 +128,28 @@ export function PageDocument({
   }
   const status =
     state.status === 'saving'
-      ? 'Saving…'
+      ? t('common.saving')
       : state.status === 'saved'
-        ? 'All changes saved'
+        ? t('pages.saved')
         : state.status === 'dirty'
-          ? 'Unsaved changes'
+          ? t('pages.unsaved')
           : state.status === 'conflict'
-            ? 'Changes need review'
-            : 'Could not save';
+            ? t('pages.reviewChanges')
+            : t('pages.saveError');
   return (
     <section
       className={`document-session ${chatOpen ? 'chat-visible' : ''}`}
-      aria-label="Document workspace"
+      aria-label={t('pages.workspace')}
     >
       <div className="document-column">
         <header className="document-topbar">
           <button className="document-back" onClick={onHome}>
             <ArrowLeft size={16} />
-            <span>All pages</span>
+            <span>{t('pages.all')}</span>
           </button>
           <button
             className="document-icon"
-            aria-label="Toggle page outline"
+            aria-label={t('pages.toggleOutline')}
             onClick={onOutline}
           >
             <PanelLeft size={17} />
@@ -174,28 +169,26 @@ export function PageDocument({
           <DocumentMenu
             items={[
               {
-                label: 'Save now · ⌘/Ctrl S',
+                label: t('pages.saveNow'),
                 action: () => void controller.flush(true),
               },
               {
-                label: sourceMode ? 'Visual editor' : 'Markdown source',
+                label: sourceMode ? t('editor.visual') : t('editor.source'),
                 action: () => {
                   if (sourceMode && !safety.supported) {
-                    setNotice(
-                      safety.reason ?? 'This document needs source mode.',
-                    );
+                    setNotice(safety.reason ?? t('editor.sourceRequired'));
                     return;
                   }
                   setSource(!sourceMode);
                 },
               },
-              { label: 'Move page', action: () => setMove(!move) },
-              { label: 'New subpage', action: onSubpage },
-              { label: 'Download Markdown', action: download },
+              { label: t('pages.move'), action: () => setMove(!move) },
+              { label: t('pages.newSubpage'), action: onSubpage },
+              { label: t('pages.download'), action: download },
               ...(page.sourceThreadId
                 ? [
                     {
-                      label: 'Open source conversation',
+                      label: t('pages.sourceConversation'),
                       action: () => onThread(page.sourceThreadId!),
                     },
                   ]
@@ -210,24 +203,28 @@ export function PageDocument({
                 className={`document-save-notice ${state.status}`}
                 role="alert"
               >
-                <p>{state.error}</p>
+                <p>{localizeNotice(state.error)}</p>
                 <div>
                   {state.status === 'error' && (
                     <button onClick={() => void controller.flush(true)}>
-                      Retry save
+                      {t('pages.retrySave')}
                     </button>
                   )}
-                  <button onClick={download}>Download draft</button>
+                  <button onClick={download}>{t('pages.downloadDraft')}</button>
                   {state.status === 'conflict' && (
-                    <button onClick={() => void latest()}>Load latest</button>
+                    <button onClick={() => void latest()}>
+                      {t('pages.loadLatest')}
+                    </button>
                   )}
                 </div>
               </div>
             )}
             {notice && (
               <div className="document-notice" role="status">
-                {notice}
-                <button onClick={() => setNotice('')}>Dismiss</button>
+                {localizeNotice(notice)}
+                <button onClick={() => setNotice('')}>
+                  {t('common.dismiss')}
+                </button>
               </div>
             )}
             {move && (
@@ -238,16 +235,16 @@ export function PageDocument({
                 }}
               >
                 <label>
-                  Move under
+                  {t('pages.moveUnder')}
                   <select
                     autoFocus
-                    aria-label="Parent page"
+                    aria-label={t('pages.parent')}
                     value={draft.parentId ?? ''}
                     onChange={(e) =>
                       controller.edit({ parentId: e.target.value || null })
                     }
                   >
-                    <option value="">Space root</option>
+                    <option value="">{t('pages.root')}</option>
                     {pages
                       .filter((p) => !descendants.has(p.id))
                       .map((p) => (
@@ -257,13 +254,15 @@ export function PageDocument({
                       ))}
                   </select>
                 </label>
-                <button onClick={() => setMove(false)}>Done</button>
+                <button onClick={() => setMove(false)}>
+                  {t('common.done')}
+                </button>
               </div>
             )}
             <input
               className="document-title"
-              aria-label="Page title"
-              placeholder="Untitled page"
+              aria-label={t('pages.title')}
+              placeholder={t('pages.untitled')}
               maxLength={160}
               value={draft.title}
               onChange={(event) =>
@@ -274,14 +273,16 @@ export function PageDocument({
               <>
                 <div className="source-mode-label">
                   <FileCode2 size={15} />
-                  <span>Markdown source</span>
+                  <span>{t('editor.source')}</span>
                 </div>
                 {!safety.supported && (
-                  <p className="source-mode-reason">{safety.reason}</p>
+                  <p className="source-mode-reason">
+                    {localizeNotice(safety.reason)}
+                  </p>
                 )}
                 <textarea
                   className="document-source"
-                  aria-label="Page Markdown"
+                  aria-label={t('editor.markdownLabel')}
                   spellCheck={false}
                   value={draft.content}
                   maxLength={100000}
@@ -292,7 +293,9 @@ export function PageDocument({
               </>
             ) : (
               <Suspense
-                fallback={<div className="editor-loading">Loading editor…</div>}
+                fallback={
+                  <div className="editor-loading">{t('editor.loading')}</div>
+                }
               >
                 <RichEditor
                   value={draft.content}

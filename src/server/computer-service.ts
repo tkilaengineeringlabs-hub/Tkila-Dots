@@ -1,4 +1,5 @@
-import { createHmac } from 'node:crypto';
+import { toolPermission } from './dot-capabilities.js';
+import { createHmac, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   computerInputs,
@@ -24,6 +25,32 @@ const controlSchema = z.object({
   request: z.object({ id: z.string(), status: z.string() }).optional(),
 });
 export class ComputerService {
+  private static requests = new WeakMap<
+    WorkspaceStore,
+    Map<
+      string,
+      { dotId: string; controller: AbortController; done: Promise<void> }
+    >
+  >();
+  async stopForDeletion(id: string) {
+    if (!this.workspace.deletedDotIds().includes(id))
+      throw Error('Dot deletion access denied.');
+    const requests = ComputerService.requests.get(this.workspace);
+    const active = [...(requests?.values() ?? [])].filter(
+      (request) => request.dotId === id,
+    );
+    for (const request of active) request.controller.abort();
+    await Promise.allSettled(active.map((request) => request.done));
+    if (this.configured) {
+      const state = await this.existing(id, AbortSignal.timeout(5000));
+      if (state?.status === 'running')
+        await this.supervisor(
+          `/computers/${id}/stop`,
+          {},
+          AbortSignal.timeout(5000),
+        );
+    }
+  }
   constructor(
     private workspace: WorkspaceStore,
     private config: PlatformConfig,
@@ -69,6 +96,14 @@ export class ComputerService {
     dotId?: string,
   ): Promise<unknown> {
     const controller = new AbortController();
+    const requests = ComputerService.requests.get(this.workspace) ?? new Map();
+    ComputerService.requests.set(this.workspace, requests);
+    const requestId = randomUUID();
+    let finish!: () => void;
+    const done = new Promise<void>((resolveDone) => {
+      finish = resolveDone;
+    });
+    if (dotId) requests.set(requestId, { dotId, controller, done });
     const timeout = setTimeout(() => controller.abort(), this.deadlineMs);
     const combined = signal
       ? AbortSignal.any([signal, controller.signal])
@@ -131,6 +166,8 @@ export class ComputerService {
       );
     } finally {
       clearTimeout(timeout);
+      requests.delete(requestId);
+      finish();
     }
   }
   private supervisor(path: string, body?: unknown, signal?: AbortSignal) {
@@ -139,6 +176,7 @@ export class ComputerService {
       this.config.computerSupervisorToken!.trim(),
       body,
       signal,
+      path.match(/^\/computers\/([^/]+)\//)?.[1],
     );
   }
   private endpoint(id: string, raw: unknown) {
@@ -320,6 +358,15 @@ export class ComputerService {
       throw new Error('Unknown computer action.');
     const parsed = computerInputs[action].parse(input);
     return this.audited(id, action, actor, async () => {
+      if (actor === 'agent') {
+        const dot = this.workspace.dot(id),
+          permission = toolPermission(`computer_${action}`);
+        if (
+          !dot ||
+          (permission && !this.workspace.capabilities.allowed(dot, permission))
+        )
+          throw new Error('Tool permission denied for this Dot.');
+      }
       if (actor === 'agent' && action.startsWith('human_'))
         throw new Error('Human controls are owner-only.');
       const kind =
@@ -336,6 +383,16 @@ export class ComputerService {
       const watcher = setInterval(() => {
         try {
           this.allowed(id, kind, actor);
+          if (actor === 'agent') {
+            const dot = this.workspace.dot(id),
+              permission = toolPermission(`computer_${action}`);
+            if (
+              !dot ||
+              (permission &&
+                !this.workspace.capabilities.allowed(dot, permission))
+            )
+              throw new Error('Tool permission denied for this Dot.');
+          }
         } catch {
           cancellation.abort();
         }

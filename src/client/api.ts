@@ -1,3 +1,4 @@
+import { t } from './i18n';
 let token = sessionStorage.getItem('opendots-token') ?? '';
 export function setToken(value: string) {
   token = value;
@@ -31,7 +32,7 @@ export async function api<T>(
   });
   const data = (await response
     .json()
-    .catch(() => ({ error: 'Server returned an unreadable response.' }))) as {
+    .catch(() => ({ error: t('errors.unreadableResponse') }))) as {
     error?: string;
   };
   if (!response.ok)

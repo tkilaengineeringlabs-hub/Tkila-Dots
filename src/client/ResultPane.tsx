@@ -1,3 +1,5 @@
+import { DotAvatar } from './dots/DotAvatar';
+import { t, useLanguage } from './i18n';
 import { useState } from 'react';
 import {
   ArrowDownToLine,
@@ -26,6 +28,7 @@ export function ResultPane({
   dotState: string;
   onClose: () => void;
 }) {
+  useLanguage();
   const [resultTab, setResultTab] = useState<'Brief' | 'Computer'>('Computer');
   const [computerDotId, setComputerDotId] = useState(defaultDotId);
   const computerDot =
@@ -41,18 +44,19 @@ export function ResultPane({
             onClick={() => setResultTab('Brief')}
           >
             <BookOpen size={15} />
-            Brief
+            {t('results.brief')}
           </button>
           <button
             className={resultTab === 'Computer' ? 'selected' : ''}
             onClick={() => setResultTab('Computer')}
           >
-            <Monitor size={15} /> {computerDot?.name ?? 'Dot'}’s computer
+            <Monitor size={15} />{' '}
+            {t('computer.namedTitle', { name: computerDot?.name ?? 'Dot' })}
           </button>
         </div>
         <button
           className="icon-button"
-          aria-label="Close result panel"
+          aria-label={t('results.close')}
           onClick={() => onClose()}
         >
           <X size={16} />
@@ -61,11 +65,12 @@ export function ResultPane({
       {resultTab === 'Computer' ? (
         <>
           <label className="computer-dot-picker">
-            Computer for
+            <DotAvatar appearance={computerDot?.appearance} size={24} />
+            {t('results.computerFor')}
             <select
               value={computerDot?.id ?? ''}
               onChange={(event) => setComputerDotId(event.target.value)}
-              aria-label="Select Dot computer"
+              aria-label={t('results.selectComputer')}
             >
               {dots.map((dot) => (
                 <option key={dot.id} value={dot.id}>
@@ -77,25 +82,25 @@ export function ResultPane({
           {computerDot ? (
             <ComputerPanel key={computerDot.id} dot={computerDot} />
           ) : (
-            <p className="computer-panel">
-              Create a Dot to give it a computer.
-            </p>
+            <p className="computer-panel">{t('results.noDot')}</p>
           )}
         </>
       ) : latest ? (
         <div className="result-content">
           <div className="result-meta">
             <span className="eyebrow">
-              {latest.sample ? 'FICTIONAL SAMPLE BRIEF' : 'RESEARCH BRIEF'}
+              {latest.sample
+                ? t('results.sampleLabel')
+                : t('results.researchLabel')}
             </span>
             <button
               className="icon-button"
-              aria-label="Download brief"
+              aria-label={t('results.download')}
               onClick={() => {
                 const blob = new Blob(
                   [
                     latest.text +
-                      '\n\nSources\n' +
+                      t('results.sources') +
                       latest.sources
                         .map((s) => `${s.title}: ${s.url}`)
                         .join('\n'),
@@ -114,16 +119,17 @@ export function ResultPane({
             </button>
           </div>
           {latest.sample && (
-            <div className="sample-note">
-              An example of what Dot can do. The findings and sources below are
-              invented.
-            </div>
+            <div className="sample-note">{t('results.sampleHelp')}</div>
           )}
           <article className="brief">
             <ReactMarkdown
               components={{
                 img: ({ alt }) => (
-                  <span>{alt ? `[Image: ${alt}]` : '[Image omitted]'}</span>
+                  <span>
+                    {alt
+                      ? t('results.imageAlt', { alt })
+                      : t('results.imageOmitted')}
+                  </span>
                 ),
                 a: ({ children, href }) => (
                   <a href={href} target="_blank" rel="noreferrer">
@@ -137,7 +143,7 @@ export function ResultPane({
           </article>
           <section className="sources">
             <h3>
-              Source notes <span>{latest.sources.length}</span>
+              {t('results.sourceNotes')} <span>{latest.sources.length}</span>
             </h3>
             {latest.sources.map((source) =>
               latest.sample ? (
@@ -148,7 +154,7 @@ export function ResultPane({
                   <div>
                     <strong>{source.title}</strong>
                     <p>{source.excerpt}</p>
-                    <small>Fictional source · not a live link</small>
+                    <small>{t('results.fictionalSource')}</small>
                   </div>
                 </div>
               ) : (
@@ -177,14 +183,15 @@ export function ResultPane({
         <div className="pane-empty">
           <Mascot
             identity={defaultDotId}
+            appearance={dots.find((dot) => dot.id === defaultDotId)?.appearance}
             name={dots.find((dot) => dot.id === defaultDotId)?.name}
             state={dotState}
           />
-          <h3>A little space for your findings.</h3>
+          <h3>{t('results.emptyTitle')}</h3>
           <p>
             {status === 'failed'
-              ? 'Resolve the error and retry to create a research brief.'
-              : 'Your brief and sources will appear here after a successful run.'}
+              ? t('results.errorHelp')
+              : t('results.emptyHelp')}
           </p>
         </div>
       )}

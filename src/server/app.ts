@@ -1,3 +1,9 @@
+import { developerRoutes } from './developer/routes.js';
+import { connectorRoutes, oauthCallback } from './connectors/routes.js';
+import { routineRoutes } from './routine-routes.js';
+import { RoutineScheduler } from './routine-scheduler.js';
+import { dotCapabilityRoutes } from './dot-capability-routes.js';
+import { dotTaskRoutes } from './dot-task-routes.js';
 import { computerRoutes } from './computer-routes.js';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -6,6 +12,7 @@ import { z } from 'zod';
 import { Store } from './store.js';
 import { Runner } from './runner.js';
 import { configured, type Config } from './research.js';
+import type { Task } from '../shared/types.js';
 import type { Platform } from './platform.js';
 import { VoiceService } from './voice.js';
 import { workspaceRoutes } from './workspace-routes.js';
@@ -17,6 +24,7 @@ export interface AppOptions {
   ownerToken?: string;
   origin?: string;
   platform?: Platform;
+  routineScheduler?: RoutineScheduler;
 }
 export function createApp({
   store,
@@ -25,8 +33,15 @@ export function createApp({
   ownerToken,
   origin,
   platform,
+  routineScheduler,
 }: AppOptions) {
-  const app = new Hono();
+  const app = new Hono<{ Variables: { approvalOwnerId: string } }>();
+  // OAuth callback has a one-use state + browser-cookie boundary, not bearer auth.
+  if (platform)
+    app.get(
+      '/api/connectors/google/callback',
+      oauthCallback(platform.connectors),
+    );
   app.use(
     '/api/*',
     bodyLimit({
@@ -71,15 +86,137 @@ export function createApp({
       !c.req.header('content-type')?.includes('application/json')
     )
       return c.json({ error: 'Use application/json.' }, 415);
+    if (platform) c.set('approvalOwnerId', platform.workspace.ownerId);
     await next();
   });
-  if (platform) app.route('/api', computerRoutes(platform.computers));
+  if (platform) {
+    app.route('/api', developerRoutes(platform));
+    app.delete('/api/dots/:id', async (c) => {
+      const id = c.req.param('id');
+      if (
+        !platform.workspace.dot(id) &&
+        !platform.workspace.deletedDotIds().includes(id)
+      )
+        return c.json({ error: 'Dot not found.' }, 404);
+      if (
+        platform.workspace.deletedDotIds().includes(id) &&
+        !platform.workspace.pendingDeletedDotIds().includes(id)
+      )
+        return c.json({ ok: true, deletedDotId: id });
+      store.identifyDotTasks(id, platform.workspace.dotTaskIds(id));
+      platform.workspace.beginDeleteDot(id);
+      store.stopDotWork(id);
+      for (const task of store.tasks().filter((task) => task.dotId === id)) {
+        if (!['completed', 'failed', 'cancelled'].includes(task.status))
+          store.action(task.id, 'cancel');
+        runner.abort(task.id);
+      }
+      for (const run of platform.workspace.runs
+        .list()
+        .filter(
+          (run) =>
+            run.dotId === id &&
+            [
+              'queued',
+              'running',
+              'waiting_tool',
+              'waiting_approval',
+              'recovery_required',
+            ].includes(run.status),
+        ))
+        platform.agentRunner.cancel(run.id);
+      try {
+        await platform.developer.cancelDot(id);
+        await platform.connectors.stopDot(id);
+        await voice?.stopDot(id);
+        await platform.computers.stopForDeletion(id);
+      } catch {
+        return c.json(
+          {
+            error:
+              'Dot execution is disabled, but its workers could not be stopped. Restore Docker/supervisor connectivity and retry deletion.',
+          },
+          409,
+        );
+      }
+      store.deleteDotWork(id);
+      platform.workspace.deleteDotData(id);
+      return c.json({ ok: true, deletedDotId: id });
+    });
+    app.get('/api/agent-runs', (c) => c.json(platform.workspace.runs.list()));
+    app.get('/api/agent-runs/:id', (c) => {
+      const run = platform.workspace.runs.get(c.req.param('id'));
+      return run
+        ? c.json({ run, steps: platform.workspace.runs.steps(run.id) })
+        : c.json({ error: 'Agent run not found.' }, 404);
+    });
+    app.post('/api/agent-runs/:id/:action', async (c) => {
+      const parsed = z
+        .object({})
+        .strict()
+        .safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success)
+        return c.json({ error: 'Invalid agent run action.' }, 400);
+      try {
+        const action = c.req.param('action'),
+          id = c.req.param('id');
+        if (action === 'cancel') platform.agentRunner.cancel(id);
+        else if (action === 'retry') platform.agentRunner.retry(id);
+        else if (action === 'resume') await platform.agentRunner.resume(id);
+        else return c.json({ error: 'Invalid agent run action.' }, 400);
+        return c.json(platform.workspace.runs.get(id));
+      } catch {
+        return c.json(
+          { error: 'Agent run cannot perform this action safely.' },
+          409,
+        );
+      }
+    });
+    app.route(
+      '/api',
+      connectorRoutes(platform.connectors, (c) => {
+        const owner = c.get('approvalOwnerId');
+        if (typeof owner !== 'string')
+          throw Error('Approval owner access denied.');
+        return owner;
+      }),
+    );
+    app.route('/api', computerRoutes(platform.computers));
+    app.route('/api', dotTaskRoutes(platform, store));
+    app.route(
+      '/api',
+      routineRoutes(
+        store,
+        platform,
+        routineScheduler ?? new RoutineScheduler(store, platform),
+      ),
+    );
+    app.route('/api', dotCapabilityRoutes(platform, store));
+  }
   const voice = platform ? new VoiceService(platform) : undefined;
   if (platform && voice) app.route('/api', workspaceRoutes(platform, voice));
+  const describeTask = (task: Task): Task => {
+    const threadId = task.threadId ?? platform?.workspace.taskThread(task.id);
+    if (!threadId || !platform) return task;
+    try {
+      const thread = platform.workspace.requireThread(threadId);
+      return { ...task, threadId, dotId: thread.dotId };
+    } catch {
+      return task;
+    }
+  };
   app.get('/api/state', (c) =>
     c.json({
+      agentRuns: platform?.workspace.runs.list() ?? [],
+      approvalPendingCount:
+        platform?.connectors
+          ?.listRequests()
+          .filter((a) => a.status === 'pending').length ?? 0,
+      connectorExecutions: platform?.workspace.connectors.executions() ?? [],
+      routines: store.routines.list(),
+      notifications: store.routines.notifications(),
       settings: store.settings(),
-      tasks: store.tasks(),
+      tasks: store.tasks().map(describeTask),
       memories: store.memories(),
       mode: config.mode,
       configured: configured(config),
@@ -134,7 +271,18 @@ export function createApp({
   });
   app.get('/api/tasks/:id', (c) => {
     const detail = store.detail(c.req.param('id'));
-    return detail ? c.json(detail) : c.json({ error: 'Task not found.' }, 404);
+    return detail
+      ? c.json({
+          ...detail,
+          task: describeTask(detail.task),
+          agentRun: platform?.workspace.runs.byTask(detail.task.id),
+          agentSteps: platform?.workspace.runs.byTask(detail.task.id)
+            ? platform.workspace.runs.steps(
+                platform.workspace.runs.byTask(detail.task.id)!.id,
+              )
+            : [],
+        })
+      : c.json({ error: 'Task not found.' }, 404);
   });
   app.post('/api/tasks/:id/actions', async (c) => {
     const parsed = z
@@ -142,10 +290,40 @@ export function createApp({
       .strict()
       .safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'Unknown task action.' }, 400);
-    if (parsed.data.action === 'run' && !store.settings().researchAllowed)
+    if (
+      parsed.data.action === 'run' &&
+      !store.settings().researchAllowed &&
+      store.task(c.req.param('id'))?.kind !== 'dot'
+    )
       return c.json({ error: 'Research is disabled in Settings.' }, 403);
+    const run = platform?.workspace.runs.byTask(c.req.param('id'));
+    if (run?.status === 'recovery_required' && parsed.data.action === 'run') {
+      try {
+        await platform?.agentRunner.resume(run.id);
+      } catch {
+        return c.json(
+          {
+            error:
+              'Recovery requires verified tool evidence or a readable checkpoint. No action was replayed.',
+          },
+          409,
+        );
+      }
+    }
+    if (run?.status === 'failed' && parsed.data.action === 'run') {
+      try {
+        platform?.agentRunner.retry(run.id);
+      } catch {
+        return c.json(
+          { error: 'Agent run cannot perform this action safely.' },
+          409,
+        );
+      }
+    }
     const task = store.action(c.req.param('id'), parsed.data.action);
     if (parsed.data.action !== 'run') runner.abort(c.req.param('id'));
+    if (run && parsed.data.action === 'cancel')
+      platform?.agentRunner.cancel(run.id);
     return task ? c.json(task) : c.json({ error: 'Task not found.' }, 404);
   });
   app.put('/api/tasks/:id/schedule', async (c) => {

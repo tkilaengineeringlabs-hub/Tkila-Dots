@@ -1,3 +1,8 @@
+import { wizardSkillChangesSchema } from '../shared/dot-capabilities.js';
+import {
+  dotAppearanceInputSchema,
+  dotPersonalitySchema,
+} from '../shared/dot-appearance.js';
 import { pageRoutes } from './page-routes.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -9,6 +14,10 @@ import {
 } from '../shared/learning.js';
 const dotSchema = z
   .object({
+    skillChanges: wizardSkillChangesSchema.optional(),
+    appearance: dotAppearanceInputSchema.optional(),
+    personality: dotPersonalitySchema.optional(),
+    purpose: z.string().max(1500).optional(),
     name: z.string().trim().min(1).max(40),
     instructions: z.string().trim().min(3).max(2000),
     researchAllowed: z.boolean(),
@@ -26,7 +35,9 @@ export function workspaceRoutes(platform: Platform, voice: VoiceService) {
     c.json({
       spaces: platform.workspace.spaces(),
       dots: platform.workspace.dots(),
-      conversations: platform.workspace.conversations(),
+      conversations: platform.workspace
+        .conversations()
+        .filter((thread) => !thread.taskOnly),
       setup: platform.setup(),
       calls: platform.workspace.calls(),
     }),
@@ -87,6 +98,12 @@ export function workspaceRoutes(platform: Platform, voice: VoiceService) {
         data.data.spaceIds,
         data.data.learningContainerId,
         data.data.skillDeliveryEnabled,
+        {
+          appearance: data.data.appearance,
+          personality: data.data.personality,
+          purpose: data.data.purpose,
+        },
+        data.data.skillChanges,
       ),
       201,
     );

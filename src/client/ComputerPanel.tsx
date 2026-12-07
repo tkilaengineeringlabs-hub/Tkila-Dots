@@ -1,3 +1,11 @@
+import {
+  formatDate,
+  localizeNotice,
+  computerActionLabel,
+  localizedStatus,
+  t,
+  useLanguage,
+} from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dot } from '../shared/types';
 import type { ComputerAction, ComputerStatus } from '../shared/computer-types';
@@ -12,6 +20,7 @@ type Screen = {
 };
 
 export function ComputerPanel({ dot }: { dot: Dot }) {
+  useLanguage();
   const [tab, setTab] = useState<'Browser' | 'Files' | 'Terminal' | 'Activity'>(
     'Browser',
   );
@@ -75,7 +84,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
             setScreenError(
               cause instanceof Error
                 ? cause.message
-                : 'Could not refresh the screen.',
+                : t('computer.refreshError'),
             );
           }
         }
@@ -86,9 +95,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
     } catch (cause) {
       if (current()) {
         setError(
-          cause instanceof Error
-            ? cause.message
-            : 'Could not load the computer.',
+          cause instanceof Error ? cause.message : t('computer.loadError'),
         );
         setScreen(undefined);
       }
@@ -146,7 +153,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
     } catch (cause) {
       if (lifecycle.current.active)
         setError(
-          cause instanceof Error ? cause.message : 'Computer action failed.',
+          cause instanceof Error ? cause.message : t('computer.actionError'),
         );
     } finally {
       lifecycle.current.busy = false;
@@ -162,57 +169,57 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
   return (
     <section
       className="computer-panel"
-      aria-label={`${dot.name}'s computer`}
+      aria-label={t('computer.namedTitle', { name: dot.name })}
       aria-busy={busy}
     >
       {error && (
         <p className="computer-error" role="alert">
-          {error}
+          {localizeNotice(error)}
         </p>
       )}
       {!status ? (
         <p role="status">
-          {error ? 'Computer status unavailable.' : 'Loading computer…'}
+          {error ? t('computer.unavailable') : t('computer.loading')}
         </p>
       ) : (
         <>
           <div className="computer-status">
-            <strong>{status.state.replaceAll('_', ' ')}</strong>
+            <strong>{localizedStatus(status.state)}</strong>
             {status.state !== 'running' && (
               <button disabled={busy} onClick={() => void refresh()}>
-                Refresh
+                {t('common.refresh')}
               </button>
             )}
             <span>
-              {busy ? 'Working…' : human ? 'You have control' : 'Dot control'}
+              {busy
+                ? t('computer.working')
+                : human
+                  ? t('computer.humanControl')
+                  : t('computer.botControl')}
             </span>
           </div>
           {!status.configured && (
             <div className="computer-setup">
-              <h3>Connect a computer service</h3>
-              <p>
-                This Dot does not have a computer service configured. Configure
-                the server’s computer service URL and token, then restart. Each
-                Dot gets its own browser and workspace.
-              </p>
+              <h3>{t('computer.connectTitle')}</h3>
+              <p>{t('computer.connectDescription')}</p>
               <a
                 href="https://github.com/CopilotKit/OpenDots/blob/main/docs/COMPUTERS.md"
                 target="_blank"
                 rel="noreferrer"
               >
-                Computer setup guide ↗
+                {t('computer.setupGuide')}
               </a>
             </div>
           )}
           {status.error && (
             <p className="computer-error" role="alert">
-              {status.error}
+              {localizeNotice(status.error)}
             </p>
           )}
           <div
             className="computer-tool-tabs"
             role="tablist"
-            aria-label="Computer tools"
+            aria-label={t('computer.tools')}
           >
             {(['Browser', 'Files', 'Terminal', 'Activity'] as const).map(
               (name) => (
@@ -222,7 +229,16 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                   key={name}
                   onClick={() => setTab(name)}
                 >
-                  {name}
+                  {t(
+                    (
+                      {
+                        Browser: 'computer.browser',
+                        Files: 'computer.files',
+                        Terminal: 'computer.terminal',
+                        Activity: 'navigation.activityTitle',
+                      } as const
+                    )[name],
+                  )}
                 </button>
               ),
             )}
@@ -234,7 +250,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                 hidden={tab !== 'Browser'}
               >
                 {!status.permissions.browser && (
-                  <p>Enable Browser permission to use the screen.</p>
+                  <p>{t('computer.browserPermission')}</p>
                 )}
                 <form
                   className="computer-row"
@@ -245,7 +261,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                 >
                   <input
                     type="url"
-                    aria-label="Browser URL"
+                    aria-label={t('computer.browserUrl')}
                     placeholder="https://example.com"
                     value={url}
                     onChange={(event) => setUrl(event.target.value)}
@@ -253,25 +269,25 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     disabled={!browser || busy || human}
                   />
                   <button disabled={!browser || busy || human || !url.trim()}>
-                    Go
+                    {t('computer.go')}
                   </button>
                 </form>
                 {screenError && (
                   <p className="computer-error" role="status">
-                    {screenError}
+                    {localizeNotice(screenError)}
                   </p>
                 )}
                 {screen ? (
                   <>
                     <div className="computer-current-url" title={screen.url}>
-                      {screen.url || 'Browser screen'}
+                      {screen.url || t('computer.screen')}
                     </div>
                     <button
                       className="computer-screen"
                       aria-label={
                         human
-                          ? 'Click a point on the computer screen'
-                          : 'Computer screen; take control to interact'
+                          ? t('computer.screenClick')
+                          : t('computer.screenTakeControl')
                       }
                       disabled={!browser || !human || busy}
                       onClick={(event) => {
@@ -303,25 +319,27 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     >
                       <img
                         src={`data:image/png;base64,${screen.base64}`}
-                        alt={`Live browser screen for ${dot.name}`}
+                        alt={t('computer.liveScreen', { name: dot.name })}
                       />
                     </button>
                     <small>
-                      Refreshed{' '}
-                      {new Date(screen.capturedAt).toLocaleTimeString()}. Screen
-                      updates while this panel is open.
+                      {t('computer.refreshed')}{' '}
+                      {formatDate(screen.capturedAt, { timeStyle: 'medium' })}
+                      {t('computer.screenUpdates')}
                     </small>
                   </>
                 ) : (
                   <p className="computer-screen-empty">
                     {running && status.permissions.browser
-                      ? 'Waiting for the browser screen…'
-                      : 'Start the computer with Browser permission to see its screen.'}
+                      ? t('computer.waitingScreen')
+                      : t('computer.startScreen')}
                   </p>
                 )}
                 <div className="computer-control-pill">
                   <span>
-                    {human ? 'You have control' : `${dot.name} has control`}
+                    {human
+                      ? t('computer.humanControl')
+                      : t('computer.namedControl', { name: dot.name })}
                   </span>
                   <button
                     disabled={
@@ -331,20 +349,18 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     }
                     onClick={() => void run(human ? '/release' : '/take')}
                   >
-                    {human ? 'Return control' : 'Take over'}
+                    {human
+                      ? t('computer.returnControl')
+                      : t('computer.takeControl')}
                   </button>
                 </div>
                 {status.control?.transitioning && (
-                  <p role="status">Transferring control…</p>
+                  <p role="status">{t('computer.transferring')}</p>
                 )}
                 {human && (
                   <details className="computer-human">
-                    <summary>Keyboard & precise controls</summary>
-                    <p>
-                      Click the screen or enter coordinates below. Text goes
-                      directly to this browser, outside chat. Return control
-                      when finished.
-                    </p>
+                    <summary>{t('computer.keyboard')}</summary>
+                    <p>{t('computer.keyboardHelp')}</p>
                     <form
                       className="computer-row"
                       onSubmit={(event) => {
@@ -383,7 +399,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                         />
                       </label>
                       <button disabled={busy || !browser || !screen}>
-                        Click
+                        {t('computer.click')}
                       </button>
                     </form>
                     <form
@@ -397,14 +413,16 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     >
                       <input
                         type="password"
-                        aria-label="Text to type into computer"
-                        placeholder="Type into focused field"
+                        aria-label={t('computer.textLabel')}
+                        placeholder={t('computer.textPlaceholder')}
                         autoComplete="off"
                         value={text}
                         maxLength={20000}
                         onChange={(event) => setText(event.target.value)}
                       />
-                      <button disabled={busy || !browser || !text}>Type</button>
+                      <button disabled={busy || !browser || !text}>
+                        {t('computer.type')}
+                      </button>
                     </form>
                     <form
                       className="computer-row"
@@ -414,7 +432,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                       }}
                     >
                       <select
-                        aria-label="Key to press"
+                        aria-label={t('computer.key')}
                         value={key}
                         onChange={(event) => setKey(event.target.value)}
                       >
@@ -428,10 +446,37 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                           'ArrowLeft',
                           'ArrowRight',
                         ].map((name) => (
-                          <option key={name}>{name}</option>
+                          <option key={name} value={name}>
+                            {t(
+                              (
+                                {
+                                  Enter: 'keys.enter',
+                                  Tab: 'keys.tab',
+                                  Escape: 'keys.escape',
+                                  Backspace: 'keys.backspace',
+                                  ArrowUp: 'keys.up',
+                                  ArrowDown: 'keys.down',
+                                  ArrowLeft: 'keys.left',
+                                  ArrowRight: 'keys.right',
+                                } as const
+                              )[
+                                name as
+                                  | 'Enter'
+                                  | 'Tab'
+                                  | 'Escape'
+                                  | 'Backspace'
+                                  | 'ArrowUp'
+                                  | 'ArrowDown'
+                                  | 'ArrowLeft'
+                                  | 'ArrowRight'
+                              ],
+                            )}
+                          </option>
                         ))}
                       </select>
-                      <button disabled={busy || !browser}>Press key</button>
+                      <button disabled={busy || !browser}>
+                        {t('computer.pressKey')}
+                      </button>
                     </form>
                     <div className="computer-actions">
                       <button
@@ -440,7 +485,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                           void action('human_scroll', { deltaY: -500 })
                         }
                       >
-                        Scroll up
+                        {t('computer.scrollUp')}
                       </button>
                       <button
                         disabled={busy || !browser}
@@ -448,7 +493,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                           void action('human_scroll', { deltaY: 500 })
                         }
                       >
-                        Scroll down
+                        {t('computer.scrollDown')}
                       </button>
                     </div>
                   </details>
@@ -459,10 +504,10 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                 open
                 hidden={tab !== 'Files'}
               >
-                <summary>Workspace files</summary>
-                <p>Paths are relative to this Dot’s persistent workspace.</p>
+                <summary>{t('computer.workspaceFiles')}</summary>
+                <p>{t('computer.pathsHelp')}</p>
                 <label>
-                  Path
+                  {t('computer.path')}
                   <input
                     value={path}
                     onChange={(event) => setPath(event.target.value)}
@@ -475,7 +520,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     disabled={!running || !status.permissions.files || busy}
                     onClick={() => void action('files_list', { path }, true)}
                   >
-                    List files
+                    {t('computer.listFiles')}
                   </button>
                   <button
                     disabled={
@@ -499,13 +544,13 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                       )
                     }
                   >
-                    Read file
+                    {t('computer.readFile')}
                   </button>
                 </div>
                 <label>
-                  File contents
+                  {t('computer.fileContents')}
                   <textarea
-                    aria-label="File contents to save"
+                    aria-label={t('computer.fileContentsLabel')}
                     value={contents}
                     onChange={(event) => setContents(event.target.value)}
                     disabled={!running || !status.permissions.files || busy}
@@ -524,12 +569,10 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     void action('files_write', { path, contents }, true)
                   }
                 >
-                  Save file (replace contents)
+                  {t('computer.saveFile')}
                 </button>
                 {!status.permissions.files && (
-                  <p>
-                    Enable Workspace files permission to use these controls.
-                  </p>
+                  <p>{t('computer.filesPermission')}</p>
                 )}
               </details>
               <details
@@ -537,11 +580,8 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                 open
                 hidden={tab !== 'Terminal'}
               >
-                <summary>Terminal</summary>
-                <p>
-                  Runs inside this Dot’s computer. Commands stop after 30
-                  seconds.
-                </p>
+                <summary>{t('computer.terminal')}</summary>
+                <p>{t('computer.terminalHelp')}</p>
                 <form
                   onSubmit={(event) => {
                     event.preventDefault();
@@ -549,7 +589,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                   }}
                 >
                   <textarea
-                    aria-label="Terminal command"
+                    aria-label={t('computer.command')}
                     value={command}
                     onChange={(event) => setCommand(event.target.value)}
                     maxLength={8000}
@@ -565,18 +605,20 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                       !command.trim()
                     }
                   >
-                    Run command
+                    {t('computer.runCommand')}
                   </button>
                 </form>
                 {!status.permissions.shell && (
-                  <p>Enable Terminal commands permission to run commands.</p>
+                  <p>{t('computer.terminalPermission')}</p>
                 )}
               </details>
               {output && (tab === 'Files' || tab === 'Terminal') && (
                 <section className="computer-section">
-                  <h3>Output</h3>
+                  <h3>{t('computer.output')}</h3>
                   <pre tabIndex={0}>{output}</pre>
-                  <button onClick={() => setOutput('')}>Clear output</button>
+                  <button onClick={() => setOutput('')}>
+                    {t('computer.clearOutput')}
+                  </button>
                 </section>
               )}
             </>
@@ -586,7 +628,7 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
             open
             hidden={tab !== 'Activity'}
           >
-            <summary>Recent activity</summary>
+            <summary>{t('computer.recentActivity')}</summary>
             {status.audit.length ? (
               <ol className="computer-audit">
                 {status.audit
@@ -594,28 +636,27 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                   .reverse()
                   .map((entry) => (
                     <li key={entry.id}>
-                      <strong>{entry.action.replaceAll('_', ' ')}</strong>
+                      <strong>{computerActionLabel(entry.action)}</strong>
                       <span>
-                        {entry.actor} · {entry.outcome} ·{' '}
-                        {new Date(entry.createdAt).toLocaleTimeString()}
+                        {localizedStatus(entry.actor)} ·{' '}
+                        {localizedStatus(entry.outcome)} ·{' '}
+                        {formatDate(entry.createdAt, { timeStyle: 'medium' })}
                       </span>
                     </li>
                   ))}
               </ol>
             ) : (
-              <p>No computer actions yet.</p>
+              <p>{t('computer.emptyActivity')}</p>
             )}
           </details>
           <details className="computer-settings">
-            <summary>Computer settings</summary>{' '}
+            <summary>{t('computer.settings')}</summary>{' '}
             <details
               className="computer-permissions"
               open={!status.permissions.enabled}
             >
-              <summary>Computer permissions</summary>
-              <p>
-                Choose what {dot.name} and the computer controls can access.
-              </p>
+              <summary>{t('computer.permissions')}</summary>
+              <p>{t('computer.permissionsHelp', { name: dot.name })}</p>
               {(['enabled', 'browser', 'files', 'shell'] as const).map(
                 (permission) => (
                   <label key={permission}>
@@ -633,10 +674,10 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                     />
                     {
                       {
-                        enabled: 'Enable this computer',
-                        browser: 'Browser',
-                        files: 'Workspace files',
-                        shell: 'Terminal commands',
+                        enabled: t('computer.enable'),
+                        browser: t('computer.browser'),
+                        files: t('computer.workspaceFiles'),
+                        shell: t('computer.terminalCommands'),
                       }[permission]
                     }
                   </label>
@@ -653,19 +694,16 @@ export function ComputerPanel({ dot }: { dot: Dot }) {
                 }
                 onClick={() => void run('/start')}
               >
-                Start computer
+                {t('computer.start')}
               </button>
               <button
                 disabled={busy || status.state !== 'running'}
                 onClick={() => void run('/stop')}
               >
-                Stop computer
+                {t('computer.stop')}
               </button>
             </div>
-            <p className="computer-hint">
-              Stopping retains this Dot’s workspace files. Browser sessions may
-              require signing in again.
-            </p>
+            <p className="computer-hint">{t('computer.stopHelp')}</p>
           </details>
         </>
       )}

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import StarterKit from '@tiptap/starter-kit';
 import { MarkdownManager } from '@tiptap/markdown';
 import { TableKit } from '@tiptap/extension-table';
@@ -49,8 +50,7 @@ export function inspectMarkdown(source: string): {
     )
       return {
         supported: false,
-        reason:
-          'This document contains extended Markdown. Source mode preserves it exactly.',
+        reason: t('editor.extendedMarkdown'),
       };
     const tokens = markdownManager.instance.lexer(source);
     let unsupported = false;
@@ -73,22 +73,20 @@ export function inspectMarkdown(source: string): {
     if (unsupported)
       return {
         supported: false,
-        reason:
-          'This document contains images, HTML, or formatting that needs Markdown source mode. Nothing has been changed.',
+        reason: t('editor.sourceSafety'),
       };
     const parsed = markdownManager.parse(source);
     const restored = markdownManager.parse(markdownManager.serialize(parsed));
     if (JSON.stringify(parsed) !== JSON.stringify(restored))
       return {
         supported: false,
-        reason:
-          'Some formatting cannot be safely round-tripped. Source mode keeps the original document intact.',
+        reason: t('editor.roundTripSafety'),
       };
     return { supported: true };
   } catch {
     return {
       supported: false,
-      reason: 'This Markdown needs source mode to preserve its contents.',
+      reason: t('editor.markdownSafety'),
     };
   }
 }

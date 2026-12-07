@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { Page } from '../../server/pages';
 export type PageDraft = Pick<Page, 'title' | 'content' | 'parentId'>;
 export type SaveState = {
@@ -77,8 +78,7 @@ export class PageAutosave {
       this.publish({
         remote: page,
         status: 'conflict',
-        error:
-          'This page changed elsewhere. Your draft is safe. Copy it before loading the latest version.',
+        error: t('editor.conflict'),
       });
     } else
       this.publish({
@@ -134,8 +134,7 @@ export class PageAutosave {
     ) {
       this.publish({
         status: 'error',
-        error:
-          'Use a title up to 160 characters and a document up to 100,000 characters. Your draft is still here.',
+        error: t('editor.sizeError'),
       });
       return false;
     }
@@ -154,11 +153,7 @@ export class PageAutosave {
           new Promise<never>((_, reject) => {
             deadline = setTimeout(() => {
               controller.abort();
-              reject(
-                new Error(
-                  'Saving timed out. Your draft is safe; retry when connected.',
-                ),
-              );
+              reject(new Error(t('editor.timeout')));
             }, 10000);
           }),
         ]);
@@ -182,7 +177,7 @@ export class PageAutosave {
                 : 'saved',
           error:
             remote.revision > result.revision
-              ? 'A newer revision exists. Your draft is preserved.'
+              ? t('editor.newerRevision')
               : undefined,
         });
         return this.state.status !== 'conflict';
@@ -196,10 +191,10 @@ export class PageAutosave {
         this.publish({
           status: conflict ? 'conflict' : 'error',
           error: conflict
-            ? 'This page changed elsewhere. Your draft is safe. Copy it before loading the latest version.'
+            ? t('editor.conflict')
             : error instanceof Error
               ? error.message
-              : 'Could not save. Your draft is safe.',
+              : t('editor.saveError'),
         });
         return false;
       } finally {

@@ -1,3 +1,4 @@
+import { t, useLanguage } from '../i18n';
 import { useEffect, useRef } from 'react';
 import { EditorContent, useEditor, useEditorState } from '@tiptap/react';
 import { Markdown } from '@tiptap/markdown';
@@ -25,6 +26,7 @@ export default function RichEditor({
   onChange: (value: string) => void;
   onNotice: (message: string) => void;
 }) {
+  const language = useLanguage();
   const change = useRef(onChange);
   change.current = onChange;
   const notice = useRef(onNotice);
@@ -35,7 +37,7 @@ export default function RichEditor({
       ...documentExtensions(),
       Markdown,
       Placeholder.configure({
-        placeholder: 'Start writing, or type / for blocks…',
+        placeholder: () => t('editor.placeholder'),
       }),
       SlashCommands,
     ],
@@ -45,7 +47,7 @@ export default function RichEditor({
     editorProps: {
       attributes: {
         class: 'document-prose',
-        'aria-label': 'Page content',
+        'aria-label': t('editor.content'),
         role: 'textbox',
         'aria-multiline': 'true',
       },
@@ -67,9 +69,7 @@ export default function RichEditor({
         const html = event.clipboardData?.getData('text/html') ?? '';
         if (/<(img|iframe|script)\b/i.test(html)) {
           event.preventDefault();
-          notice.current(
-            'Images and embedded content are not supported here. Use Markdown source to keep their original markup.',
-          );
+          notice.current(t('editor.unsupportedPaste'));
           return true;
         }
         return false;
@@ -106,25 +106,31 @@ export default function RichEditor({
       });
     }
   }, [editor, value]);
-  if (!editor) return <div className="editor-loading">Loading editor…</div>;
+  useEffect(() => {
+    if (!editor) return;
+    editor.view.dom.setAttribute('aria-label', t('editor.content'));
+    editor.view.dispatch(editor.state.tr);
+  }, [editor, language]);
+  if (!editor)
+    return <div className="editor-loading">{t('editor.loading')}</div>;
   return (
     <>
       <div
         className="format-toolbar"
         role="toolbar"
-        aria-label="Text formatting"
+        aria-label={t('editor.formatting')}
       >
         <button
-          title="Bold (⌘/Ctrl B)"
-          aria-label="Bold"
+          title={t('editor.boldShortcut')}
+          aria-label={t('editor.bold')}
           aria-pressed={state?.bold}
           onClick={() => editor.chain().focus().toggleBold().run()}
         >
           <Bold size={16} />
         </button>
         <button
-          title="Italic (⌘/Ctrl I)"
-          aria-label="Italic"
+          title={t('editor.italicShortcut')}
+          aria-label={t('editor.italic')}
           aria-pressed={state?.italic}
           onClick={() => editor.chain().focus().toggleItalic().run()}
         >
@@ -132,43 +138,43 @@ export default function RichEditor({
         </button>
         <span className="toolbar-divider" />
         <button
-          title="Bullet list"
-          aria-label="Bullet list"
+          title={t('editor.bulletList')}
+          aria-label={t('editor.bulletList')}
           aria-pressed={state?.bullet}
           onClick={() => editor.chain().focus().toggleBulletList().run()}
         >
           <List size={17} />
         </button>
         <button
-          title="Numbered list"
-          aria-label="Numbered list"
+          title={t('editor.numberedList')}
+          aria-label={t('editor.numberedList')}
           aria-pressed={state?.ordered}
           onClick={() => editor.chain().focus().toggleOrderedList().run()}
         >
           <ListOrdered size={17} />
         </button>
         <button
-          title="Quote"
-          aria-label="Quote"
+          title={t('editor.quote')}
+          aria-label={t('editor.quote')}
           aria-pressed={state?.quote}
           onClick={() => editor.chain().focus().toggleBlockquote().run()}
         >
           <Quote size={15} />
         </button>
         <button
-          title="Code block"
-          aria-label="Code block"
+          title={t('editor.codeBlock')}
+          aria-label={t('editor.codeBlock')}
           aria-pressed={state?.code}
           onClick={() => editor.chain().focus().toggleCodeBlock().run()}
         >
           <Code2 size={17} />
         </button>
         <button
-          title="Add link"
-          aria-label="Add link"
+          title={t('editor.addLink')}
+          aria-label={t('editor.addLink')}
           onClick={() => {
             const url = window.prompt(
-              'Link URL (https:// or an internal page link)',
+              t('editor.linkPrompt'),
               editor.getAttributes('link').href ?? '',
             );
             if (url === null) return;
@@ -177,7 +183,7 @@ export default function RichEditor({
               return;
             }
             if (!/^(https?:\/\/|\/#\/spaces\/)/i.test(url)) {
-              onNotice('Use a public http(s) URL or an internal page link.');
+              onNotice(t('editor.invalidLink'));
               return;
             }
             editor
@@ -192,16 +198,16 @@ export default function RichEditor({
         </button>
         <span className="toolbar-divider" />
         <button
-          aria-label="Undo"
-          title="Undo"
+          aria-label={t('editor.undo')}
+          title={t('editor.undo')}
           disabled={!state?.undo}
           onClick={() => editor.chain().focus().undo().run()}
         >
           <Undo2 size={16} />
         </button>
         <button
-          aria-label="Redo"
-          title="Redo"
+          aria-label={t('editor.redo')}
+          title={t('editor.redo')}
           disabled={!state?.redo}
           onClick={() => editor.chain().focus().redo().run()}
         >
@@ -210,7 +216,7 @@ export default function RichEditor({
       </div>
       <EditorContent editor={editor} />
       <p className="editor-hint">
-        Type <kbd>/</kbd> for blocks · ⌘/Ctrl + S to save
+        {t('common.typeHint')} <kbd>/</kbd> {t('editor.hintEnd')}
       </p>
     </>
   );

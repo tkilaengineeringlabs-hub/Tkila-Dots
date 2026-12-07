@@ -1,3 +1,4 @@
+import { t, useLanguage } from './i18n';
 import { FileText, Plus, X } from 'lucide-react';
 import type { Page } from '../server/pages';
 export function PageOutline({
@@ -13,6 +14,7 @@ export function PageOutline({
   onNew: () => void;
   onClose: () => void;
 }) {
+  useLanguage();
   const render = (parentId: string | null, depth = 0): React.ReactNode =>
     pages
       .filter((page) => page.parentId === parentId)
@@ -32,19 +34,19 @@ export function PageOutline({
         </li>
       ));
   return (
-    <nav className="document-outline" aria-label="Pages in this Space">
+    <nav className="document-outline" aria-label={t('pages.outline')}>
       <div>
-        <strong>Pages</strong>
+        <strong>{t('navigation.pages')}</strong>
         <button
           className="document-icon"
-          aria-label="New page in outline"
+          aria-label={t('pages.newInOutline')}
           onClick={onNew}
         >
           <Plus size={16} />
         </button>
         <button
           className="document-icon"
-          aria-label="Close page outline"
+          aria-label={t('pages.closeOutline')}
           onClick={onClose}
         >
           <X size={16} />

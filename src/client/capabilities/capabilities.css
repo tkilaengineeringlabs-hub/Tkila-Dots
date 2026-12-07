@@ -1,0 +1,68 @@
+.dot-abilities {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px;
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+}
+.dot-abilities > section {
+  margin-top: 32px;
+}
+.ability-row {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ability-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ability-row p {
+  margin: 6px 0;
+  font-size: 13px;
+}
+.ability-row > button {
+  flex-shrink: 0;
+}
+.ability-row label {
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.ability-upload {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  margin-top: 16px;
+  font-size: 13px;
+}
+.ability-upload input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+}
+.ability-dependency {
+  color: var(--ink);
+}
+@media (max-width: 600px) {
+  .dot-abilities {
+    padding: 20px 16px;
+  }
+  .ability-row {
+    gap: 10px;
+  }
+  .dot-work-nav {
+    flex-wrap: wrap;
+  }
+}

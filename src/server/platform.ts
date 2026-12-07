@@ -1,3 +1,8 @@
+import { reconcileProjectWrite } from './agent-runs/project-recovery.js';
+import { DeveloperService } from './developer/service.js';
+import { AgentRunner } from './agent-runs/runner.js';
+import { lastValueFrom, toArray } from 'rxjs';
+import { ConnectorRegistry } from './connectors/registry.js';
 import { ComputerService } from './computer-service.js';
 import { PageService } from './page-service.js';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +15,8 @@ import {
 import { createSlackChannel } from './slack-channel.js';
 export { slackIdentity } from './slack-channel.js';
 import { Store } from './store.js';
+import type { Task } from '../shared/types.js';
+import type { AgentRun } from '../shared/agent-runs.js';
 import { WorkspaceStore } from './workspace.js';
 import { DotAgent } from './dot-agent.js';
 import { runThreadTurn } from './headless.js';
@@ -18,6 +25,9 @@ import { validateRuntimeScope } from './runtime-scope.js';
 import { learningSelector } from './learning.js';
 export class Platform {
   private channelStartupFailed = false;
+  readonly developer: DeveloperService;
+  readonly agentRunner: AgentRunner;
+  readonly connectors: ConnectorRegistry;
   readonly pages: PageService;
   readonly computers: ComputerService;
   readonly intelligence?: CopilotKitIntelligence;
@@ -27,11 +37,104 @@ export class Platform {
     readonly workspace: WorkspaceStore,
     readonly config: PlatformConfig,
   ) {
+    this.developer = new DeveloperService(workspace);
+    this.connectors = new ConnectorRegistry(workspace, store, config);
+    this.connectors.setDeveloper(this.developer);
+    workspace.runs.configure(this.connectors.google.vault);
+    workspace.runs.protectSecrets(
+      Object.entries(config)
+        .filter(([key]) => /key|secret|token/i.test(key))
+        .map(([, value]) => (typeof value === 'string' ? value : '')),
+    );
+    for (const key of ['maxIterations', 'maxToolCalls', 'timeoutMs'] as const) {
+      const value = config.agentRunLimits?.[key];
+      if (value !== undefined && Number.isSafeInteger(value) && value > 0)
+        workspace.runs.limits[key] = value;
+    }
+    this.connectors.recoverRunApprovals();
+    for (const task of store
+      .tasks()
+      .filter(
+        (task) =>
+          task.phase === 'waiting_approval' &&
+          !task.approvalAction?.connectorApprovalId,
+      )) {
+      const run = workspace.runs.byTask(task.id);
+      if (run?.status !== 'recovery_required') continue;
+      try {
+        for (const call of workspace.runs.pendingEffects(run.id, true)) {
+          const matches = task.approvalAction
+            ? workspace.runs.matchesCall(
+                run.id,
+                call.callId,
+                task.approvalAction.tool,
+                task.approvalAction.input,
+              )
+            : call.tool === 'request_task_approval' &&
+              call.args?.question === task.approval;
+          if (!matches) continue;
+          workspace.runs.result(
+            run.id,
+            call.callId,
+            {
+              status: 'waiting_approval',
+              question: task.approval,
+              executed: false,
+            },
+            true,
+          );
+          const messages = workspace.runs.restore(run.id);
+          if (messages) workspace.runs.save(run.id, messages);
+          break;
+        }
+      } catch {
+        // Locked or incomplete evidence must not prevent backend startup.
+        workspace.runs.set(run.id, 'recovery_required', 'checkpoint_invalid');
+      }
+    }
+    workspace.runs.recoverPending();
+    for (const task of store.tasks()) {
+      const run =
+        workspace.runs.byTask(task.id) ??
+        (['queued', 'running', 'paused'].includes(task.status)
+          ? this.ensureTaskRun(task)
+          : undefined);
+      if (run) {
+        if (
+          task.status === 'running' &&
+          !workspace.runs.messages(run.id) &&
+          run.status === 'queued'
+        )
+          workspace.runs.set(run.id, 'recovery_required', 'missing_checkpoint');
+        store.recoverAgentTask(task, workspace.runs.get(run.id)!);
+      }
+    }
+    this.agentRunner = new AgentRunner(
+      workspace,
+      store,
+      this.connectors,
+      (run, signal) => this.executeRun(run, signal),
+      (run, pending) =>
+        reconcileProjectWrite(workspace, this.developer, run, pending),
+    );
     this.computers = new ComputerService(
       workspace,
       config,
       () => store.settings().paused,
     );
+    for (const id of workspace.pendingDeletedDotIds()) {
+      store.identifyDotTasks(id, workspace.dotTaskIds(id));
+      store.deleteDotWork(id);
+      for (const run of workspace.runs.list().filter((run) => run.dotId === id))
+        workspace.runs.set(run.id, 'cancelled');
+      for (const row of workspace.connectors.listApprovals(id))
+        workspace.connectors.invalidateApproval(String(row.id));
+      if (
+        !this.computers.configured &&
+        !workspace.projects.sandboxes(id).length
+      )
+        workspace.deleteDotData(id);
+    }
     this.pages = new PageService(workspace, () => {
       this.requireReady();
       return this.intelligence!;
@@ -47,16 +150,26 @@ export class Platform {
       ),
     });
     const channels = [];
-    if (config.slackChannel && config.slackTeam && config.slackUsers.length) {
-      const dotId = config.slackDotId ?? workspace.dots()[0].id;
-      if (!workspace.dot(dotId))
+    if (
+      config.slackChannel &&
+      config.slackTeam &&
+      config.slackUsers.length &&
+      workspace.dots().length &&
+      !(
+        config.slackDotId &&
+        workspace.deletedDotIds().includes(config.slackDotId)
+      )
+    ) {
+      const dotId = config.slackDotId ?? workspace.dots()[0]?.id;
+      if (!dotId || !workspace.dot(dotId))
         throw new Error('SLACK_DOT_ID does not identify an existing Dot.');
       const slack = createSlackChannel({
         name: config.slackChannel,
         config,
         ownerId: workspace.ownerId,
         paused: () => store.settings().paused,
-        agent: () => new DotAgent(store, workspace, config, dotId, true),
+        agent: () =>
+          new DotAgent(store, workspace, config, dotId, true, this.connectors),
       });
       channels.push(slack);
     }
@@ -72,7 +185,14 @@ export class Platform {
             .dots()
             .map((dot) => [
               dot.id,
-              new DotAgent(store, workspace, config, dot.id),
+              new DotAgent(
+                store,
+                workspace,
+                config,
+                dot.id,
+                false,
+                this.connectors,
+              ),
             ]),
         ),
       channels,
@@ -83,6 +203,67 @@ export class Platform {
       basePath: '/api/copilotkit',
       cors: { origin: [] },
     });
+  }
+  /** Queue identity is shared by Tasks, Routines and the original DotAgent. */
+  ensureTaskRun(task: Task) {
+    if (
+      task.kind !== 'dot' ||
+      !task.dotId ||
+      !task.threadId ||
+      !this.workspace.dot(task.dotId)
+    )
+      return;
+    this.workspace.requireThread(task.threadId, task.dotId);
+    return this.workspace.runs.ensure({
+      dotId: task.dotId,
+      threadId: task.threadId,
+      taskId: task.id,
+      routineId: task.routineId ?? null,
+      sourceType: task.routineId ? 'routine' : 'task',
+      sourceId: task.id,
+      objective: task.prompt,
+    });
+  }
+  private async executeRun(
+    run: AgentRun,
+    signal: AbortSignal,
+    prompt = run.objective,
+  ) {
+    signal.throwIfAborted();
+    const agent = new DotAgent(
+      this.store,
+      this.workspace,
+      this.config,
+      run.dotId,
+      false,
+      this.connectors,
+      run.id,
+    );
+    const stop = () => agent.abortRun();
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const events = await lastValueFrom(
+        agent
+          .run({
+            threadId: run.threadId,
+            runId: run.id,
+            state: {},
+            context: [],
+            tools: [],
+            forwardedProps: {},
+            messages: [{ id: run.sourceId, role: 'user', content: prompt }],
+          })
+          .pipe(toArray()),
+      );
+      const current = this.workspace.runs.get(run.id)!;
+      if (
+        events.some((e) => e.type === 'RUN_ERROR') &&
+        ['queued', 'running'].includes(current.status)
+      )
+        this.workspace.runs.set(run.id, 'failed', 'model_failed');
+    } finally {
+      signal.removeEventListener('abort', stop);
+    }
   }
   setup() {
     return setupStatus(
@@ -100,6 +281,12 @@ export class Platform {
       );
   }
   async start() {
+    await this.developer.recover();
+    for (const id of this.workspace.pendingDeletedDotIds()) {
+      await this.computers.stopForDeletion(id);
+      this.store.deleteDotWork(id);
+      this.workspace.deleteDotData(id);
+    }
     if (this.handler?.channels) {
       try {
         await this.handler.channels.ready({ timeoutMs: 15000 });
@@ -113,7 +300,7 @@ export class Platform {
   async stop() {
     await this.handler?.channels?.stop();
   }
-  async createConversation(dotId: string, title: string) {
+  async createConversation(dotId: string, title: string, taskOnly = false) {
     this.requireReady();
     if (!this.workspace.dot(dotId)) throw new Error('Dot not found.');
     const id = randomUUID();
@@ -129,7 +316,7 @@ export class Platform {
         'Intelligence could not create this conversation. Check the runtime key and connection.',
       );
     }
-    return this.workspace.bindThread(id, dotId, title);
+    return this.workspace.bindThread(id, dotId, title, taskOnly);
   }
   async history(threadId: string): Promise<string> {
     this.requireReady();
@@ -183,6 +370,26 @@ export class Platform {
   ): Promise<string> {
     this.requireReady();
     const thread = this.workspace.requireThread(threadId);
+    if (
+      metadata?.opendotsSource === 'dot_task' &&
+      typeof metadata.taskId === 'string'
+    ) {
+      const task = this.store.task(metadata.taskId);
+      if (
+        !task ||
+        task.threadId !== threadId ||
+        task.dotId !== thread.dotId ||
+        task.status !== 'running'
+      )
+        throw Error('Task execution scope denied.');
+      const run = this.ensureTaskRun(task)!;
+      await this.executeRun(run, signal, prompt);
+      const current = this.workspace.runs.get(run.id)!;
+      if (current.status === 'completed') return current.result ?? '';
+      if (['waiting_approval', 'waiting_tool'].includes(current.status))
+        return '';
+      throw Error('Agent run did not complete. Review its activity.');
+    }
     return runThreadTurn(
       this.config.runtimeUrl,
       this.config.ownerToken

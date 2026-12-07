@@ -1,3 +1,4 @@
+import { localizeNotice, t, useLanguage } from './i18n';
 import { mergePageSnapshot } from './page-snapshots';
 import { useCallback, useEffect, useState } from 'react';
 import type { Page } from '../server/pages';
@@ -31,6 +32,7 @@ export function SpaceWorkspace({
   onSettings: () => void;
   onCreateDot: () => void;
 }) {
+  useLanguage();
   const [pages, setPages] = useState<Page[]>([]);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
@@ -47,7 +49,7 @@ export function SpaceWorkspace({
         }
       } catch (e) {
         if (active)
-          setError(e instanceof Error ? e.message : 'Could not load pages.');
+          setError(e instanceof Error ? e.message : t('pages.loadError'));
       }
     };
     void load();
@@ -70,24 +72,24 @@ export function SpaceWorkspace({
   const create = async (parentId: string | null) => {
     try {
       const next = await api<Page>(`/spaces/${space.id}/pages`, 'POST', {
-        title: 'Untitled page',
+        title: t('pages.untitled'),
         content: '',
         parentId,
       });
       setPages((previous) => [...previous, next]);
       onPage(next.id);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not create page.');
+      setError(e instanceof Error ? e.message : t('pages.createError'));
     }
   };
   return (
     <main
-      aria-label="Space documents"
+      aria-label={t('pages.documents')}
       className={`spaces-surface ${pageId ? 'writing' : 'library'}`}
     >
       {error && (
         <div className="document-load-error" role="alert">
-          {error}
+          {localizeNotice(error)}
         </div>
       )}
       {!pageId ? (
@@ -131,10 +133,10 @@ export function SpaceWorkspace({
         </div>
       ) : (
         <div className="library-empty">
-          <h2>{loaded ? 'Page not found' : 'Loading page…'}</h2>
+          <h2>{loaded ? t('pages.notFound') : t('pages.loading')}</h2>
           {loaded && (
             <button className="document-primary" onClick={() => onPage()}>
-              Back to all pages
+              {t('pages.back')}
             </button>
           )}
         </div>

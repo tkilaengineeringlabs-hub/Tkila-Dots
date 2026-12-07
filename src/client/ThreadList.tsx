@@ -1,3 +1,4 @@
+import { t, useLanguage } from './i18n';
 import { useThreads } from '@copilotkit/react-core/v2';
 import { MessageCircle, Plus } from 'lucide-react';
 import type { Conversation, Dot } from '../shared/types';
@@ -16,6 +17,7 @@ export function ThreadList({
   onSelect: (id: string) => void;
   onNew: () => void;
 }) {
+  useLanguage();
   const threads = useThreads({
     agentId: dotId,
     enabled: true,
@@ -25,20 +27,16 @@ export function ThreadList({
   return (
     <section className="thread-list">
       <div className="nav-label">
-        RECENT CHATS
+        {t('navigation.recentChats')}
         <button
           className="icon-button"
           onClick={onNew}
-          aria-label="New conversation"
+          aria-label={t('chat.newConversation')}
         >
           <Plus size={14} />
         </button>
       </div>
-      {threads.error && (
-        <p className="sidebar-error">
-          Conversation sync unavailable. Check your runtime connection.
-        </p>
-      )}
+      {threads.error && <p className="sidebar-error">{t('chat.syncError')}</p>}
       {local.map((thread) => {
         const remote = threads.threads.find((item) => item.id === thread.id);
         return (
@@ -56,7 +54,7 @@ export function ThreadList({
         );
       })}
       {!local.length && (
-        <p className="sidebar-empty">Your first conversation will live here.</p>
+        <p className="sidebar-empty">{t('chat.emptyHistory')}</p>
       )}
       {threads.hasMoreThreads && (
         <button
@@ -64,7 +62,7 @@ export function ThreadList({
           disabled={threads.isFetchingMoreThreads}
           onClick={() => void threads.fetchMoreThreads()}
         >
-          Load more conversations
+          {t('chat.loadMore')}
         </button>
       )}
     </section>

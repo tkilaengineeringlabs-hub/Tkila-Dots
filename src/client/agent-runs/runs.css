@@ -1,0 +1,40 @@
+.agent-run-row {
+  border-bottom: 1px solid var(--border);
+  padding: 12px 0;
+  min-width: 0;
+}
+.agent-run-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  align-items: flex-start;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.agent-run-toggle small {
+  color: var(--text-muted);
+}
+.agent-run-timeline {
+  padding: 0;
+  list-style: none;
+}
+.agent-run-timeline li {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.agent-run-timeline time,
+.agent-run-timeline small {
+  color: var(--text-muted);
+}
+.agent-run-result {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 16px 0;
+}

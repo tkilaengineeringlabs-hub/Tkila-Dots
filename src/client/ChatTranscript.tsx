@@ -1,3 +1,6 @@
+import type { ApprovalRequest } from '../shared/connectors';
+import { ApprovalCard } from './approvals/ApprovalCard';
+import { localizeNotice, t, useLanguage } from './i18n';
 import { openPageLink } from './page-navigation';
 import { Fragment, type ReactNode } from 'react';
 import { PhoneOff } from 'lucide-react';
@@ -17,18 +20,38 @@ export function isInternalVoiceReceipt(message: Message): boolean {
         metadata.opendotsSource === 'voice_receipt'))
   );
 }
+export function transcriptContent(message: Message): string {
+  const metadata = message.metadata;
+  if (
+    message.role === 'user' &&
+    metadata &&
+    typeof metadata === 'object' &&
+    'opendotsSource' in metadata &&
+    metadata.opendotsSource === 'dot_task' &&
+    'objective' in metadata &&
+    typeof metadata.objective === 'string'
+  ) {
+    return 'approval' in metadata && typeof metadata.approval === 'string'
+      ? t('dotTasks.approvedChat', { question: metadata.approval })
+      : metadata.objective;
+  }
+  return String(message.content ?? '');
+}
 function Receipt({ call }: { call: CallReceipt }) {
+  useLanguage();
   return (
     <div className="call-receipt">
       <PhoneOff size={13} />
       <span>
         {call.status === 'failed'
-          ? 'Call failed'
+          ? t('call.failed')
           : call.endedAt
-            ? `${Math.round((call.endedAt - call.startedAt) / 1000)}s · Call ended`
-            : 'Call in progress'}
+            ? t('call.ended', {
+                seconds: Math.round((call.endedAt - call.startedAt) / 1000),
+              })
+            : t('call.inProgress')}
       </span>
-      {call.error && <small>{call.error}</small>}
+      {call.error && <small>{localizeNotice(call.error)}</small>}
     </div>
   );
 }
@@ -36,11 +59,16 @@ export function ChatTranscript({
   messages,
   calls,
   renderTools,
+  approvals = [],
+  onApprovalChanged,
 }: {
   messages: Message[];
+  approvals?: ApprovalRequest[];
+  onApprovalChanged?: () => Promise<void> | void;
   calls: CallReceipt[];
   renderTools?: (message: AssistantMessage) => ReactNode;
 }) {
+  useLanguage();
   const ids = new Set(messages.map((message) => message.id));
   return (
     <>
@@ -77,7 +105,7 @@ export function ChatTranscript({
                   ),
                 }}
               >
-                {String(message.content)}
+                {transcriptContent(message)}
               </ReactMarkdown>
             </div>
           )}
@@ -89,6 +117,29 @@ export function ChatTranscript({
             ))}
         </Fragment>
       ))}
+      {approvals
+        .slice()
+        .sort(
+          (a, b) =>
+            (a.completedAt ??
+              a.failedAt ??
+              a.rejectedAt ??
+              a.expiredAt ??
+              a.createdAt) -
+            (b.completedAt ??
+              b.failedAt ??
+              b.rejectedAt ??
+              b.expiredAt ??
+              b.createdAt),
+        )
+        .map((a) => (
+          <ApprovalCard
+            key={`receipt:${a.id}`}
+            request={a}
+            receipt={!['pending', 'approved', 'executing'].includes(a.status)}
+            onChanged={onApprovalChanged}
+          />
+        ))}
     </>
   );
 }

@@ -1,0 +1,167 @@
+/* Shared application palette. Components use roles, not literal colors. */
+:root {
+  --surface: #ffffff;
+  --canvas: #ffffff;
+  --sidebar-surface: #f9f9f9;
+  --rail-surface: #f5f5f5;
+  --surface-subtle: #fafafa;
+  --surface-hover: #f1f1f1;
+  --surface-selected: #e8eeea;
+  --text-primary: #242424;
+  --text-secondary: #59615d;
+  --text-muted: #676767;
+  --border: #e7e7e7;
+  --border-strong: #bac2bd;
+  --action-background: #282828;
+  --action-hover: #111111;
+  --on-action: #ffffff;
+  --document-action: #2f3c34;
+  --document-action-hover: #24362c;
+  --accent: #38644d;
+  --accent-hover: #315b4b;
+  --accent-surface: #edf3ee;
+  --focus: #698473;
+  --success-text: #426e53;
+  --success-surface: #edf4ee;
+  --danger-text: #a23d35;
+  --danger-surface: #fff0ec;
+  --warning-text: #80612e;
+  --warning-surface: #fff7e8;
+  --user-message-background: #3d7e75;
+  --on-user-message: #ffffff;
+  --selection-surface: #aec1a433;
+  --shadow: #00000012;
+  --overlay: #20252e66;
+  --surface-translucent: #ffffff88;
+  --toggle-thumb: #ffffff;
+}
+:root[data-theme='dark'] {
+  --surface: #191c20;
+  --canvas: #191c20;
+  --sidebar-surface: #1e2227;
+  --rail-surface: #15181c;
+  --surface-subtle: #22272d;
+  --surface-hover: #2c3239;
+  --surface-selected: #33433c;
+  --text-primary: #ecedef;
+  --text-secondary: #c1c8c4;
+  --text-muted: #a6ada9;
+  --border: #353b42;
+  --border-strong: #58615c;
+  --action-background: #e0e4e1;
+  --action-hover: #ffffff;
+  --on-action: #191c20;
+  --document-action: #bbd2c2;
+  --document-action-hover: #d2e4d8;
+  --accent: #a1c8b5;
+  --accent-hover: #c4e2d3;
+  --accent-surface: #293a31;
+  --focus: #a1c8b5;
+  --success-text: #a4d0af;
+  --success-surface: #25382b;
+  --danger-text: #ffb2a7;
+  --danger-surface: #452a29;
+  --warning-text: #e9c88e;
+  --warning-surface: #3d3322;
+  --user-message-background: #2d655e;
+  --on-user-message: #ffffff;
+  --selection-surface: #9dc7af40;
+  --shadow: #00000066;
+  --overlay: #00000099;
+  --surface-translucent: #22272d88;
+  --toggle-thumb: #ffffff;
+}
+:root {
+  --call-gradient-start: #367a70;
+  --call-gradient-middle: #1c544c;
+  --call-gradient-end: #133d37;
+  --on-call: #ffffff;
+  --call-shadow: #153e3b30;
+  --call-heading: #d0e7e0;
+  --call-live: #abf1d5;
+  --call-overlay: #ffffff12;
+  --call-border: #ffffff20;
+  --call-mascot-shadow: #0b29252a;
+  --call-muted: #c9e8dd;
+  --call-text: #e7f5ef;
+  --call-control-surface: #ffffff18;
+  --call-control-hover: #ffffff28;
+  --call-control-active: #e0f4eb;
+  --call-active-text: #194d42;
+  --call-danger: #da5636;
+  --call-danger-hover: #c84628;
+  --call-caption-muted: #b3d2c8;
+  --call-warning: #ffddcb;
+}
+:root {
+  color-scheme: light;
+  --ink: var(--text-primary);
+  --muted: var(--text-muted);
+  --line: var(--border);
+  --blue: var(--action-background);
+  --blue-dark: var(--action-hover);
+  --lavender: var(--surface-hover);
+  --document-ink: var(--text-primary);
+  --document-muted: var(--text-secondary);
+  --document-line: var(--border);
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+::selection {
+  background: var(--selection-surface);
+  color: var(--text-primary);
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+}
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--accent);
+}
+.sidebar-preferences {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sidebar-preferences .theme-toggle {
+  position: relative;
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.sidebar-preferences .theme-toggle:hover,
+.sidebar-preferences .theme-toggle:focus-visible {
+  color: var(--text-primary);
+  background: transparent;
+}
+.theme-tooltip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  right: 0;
+  z-index: 100;
+  width: max-content;
+  max-width: 190px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--action-background);
+  color: var(--on-action);
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 400;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+}
+.theme-toggle:hover .theme-tooltip,
+.theme-toggle:focus-visible .theme-tooltip {
+  visibility: visible;
+  opacity: 1;
+}

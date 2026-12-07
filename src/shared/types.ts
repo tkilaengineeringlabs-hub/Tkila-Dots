@@ -1,3 +1,4 @@
+import type { DotAppearance, DotPersonality } from './dot-appearance.js';
 export type Status =
   'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 export interface Settings {
@@ -6,7 +7,26 @@ export interface Settings {
   researchAllowed: boolean;
   memoryAllowed: boolean;
 }
+export type TaskPhase =
+  | 'idle'
+  | 'thinking'
+  | 'working'
+  | 'waiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'recovery_required';
 export interface Task {
+  approvalAction?: import('./tool-policy.js').ApprovalAction | null;
+  routineId?: string | null;
+  automatic?: number;
+  retryCount?: number;
+  kind?: 'scheduled' | 'dot';
+  dotId?: string | null;
+  threadId?: string | null;
+  context?: string;
+  phase?: TaskPhase;
+  approval?: string | null;
+  approvalGrantedAt?: number | null;
   id: string;
   prompt: string;
   status: Status;
@@ -51,11 +71,18 @@ export interface Memory {
   createdAt: number;
 }
 export interface Detail {
+  agentRun?: import('./agent-runs.js').AgentRun;
+  agentSteps?: import('./agent-runs.js').AgentRunStep[];
   task: Task;
   runs: Run[];
   events: TaskEvent[];
 }
 export interface State {
+  agentRuns?: import('./agent-runs.js').AgentRun[];
+  approvalPendingCount?: number;
+  connectorExecutions?: import('./connectors.js').ToolExecution[];
+  routines?: import('./routines.js').DotRoutine[];
+  notifications?: import('./routines.js').WorkNotification[];
   settings: Settings;
   tasks: Task[];
   memories: Memory[];
@@ -70,6 +97,9 @@ export interface Space {
   createdAt: number;
 }
 export interface Dot {
+  appearance?: DotAppearance;
+  personality?: DotPersonality;
+  purpose?: string;
   id: string;
   /** Default destination for saved pages, not ownership. */
   spaceId: string;
@@ -83,6 +113,7 @@ export interface Dot {
   skillDeliveryEnabled?: boolean;
 }
 export interface Conversation {
+  taskOnly?: number;
   id: string;
   dotId: string;
   ownerId: string;

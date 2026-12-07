@@ -31,7 +31,9 @@ export class VoiceService {
   }
   async begin(threadId: string, sdp: string, signal: AbortSignal) {
     this.platform.requireReady();
-    this.platform.workspace.requireThread(threadId);
+    const conversation = this.platform.workspace.requireThread(threadId);
+    if (!this.platform.workspace.dot(conversation.dotId))
+      throw Error('Dot not found.');
     if (!this.platform.setup().voice)
       throw new Error('Voice setup required: VOICE_API_KEY and VOICE_MODEL.');
     if (this.platform.store.settings().paused)
@@ -279,6 +281,26 @@ export class VoiceService {
     this.platform.workspace.setCall(id, 'failed', '', reason);
     await this.hangup(id);
     this.jobs.delete(id);
+  }
+  async stopDot(dotId: string) {
+    const threads = new Set(
+      this.platform.workspace
+        .conversations()
+        .filter((thread) => thread.dotId === dotId)
+        .map((thread) => thread.id),
+    );
+    const calls = this.platform.workspace
+      .calls()
+      .filter((call) => threads.has(call.threadId));
+    for (const call of calls) {
+      const job = this.jobs.get(call.id);
+      if (!job) continue;
+      job.controller.abort();
+      clearTimeout(job.deadline);
+      this.jobs.delete(call.id);
+      await this.hangup(call.id, job.providerId);
+      await Promise.allSettled(job.calls.values());
+    }
   }
   abortAll() {
     for (const id of this.jobs.keys())

@@ -14,6 +14,9 @@ export class Runner {
       signal: AbortSignal,
       progress: (text: string) => void,
     ) => Promise<Result>,
+    private maintenance?: { tick: () => Promise<void>; stop: () => void },
+    private timeoutMs = 90_000,
+    private canResume?: (taskId: string) => boolean,
   ) {}
   start() {
     if (!this.timer) {
@@ -22,6 +25,7 @@ export class Runner {
     }
   }
   stop() {
+    this.maintenance?.stop();
     clearInterval(this.timer);
     this.timer = undefined;
     for (const task of this.store.tasks()) {
@@ -29,6 +33,7 @@ export class Runner {
         this.store.release(
           { ...task, lease: task.lease },
           'Server stopping; queued for restart.',
+          this.canResume?.(task.id) ?? false,
         );
     }
     this.abortAll();
@@ -41,6 +46,7 @@ export class Runner {
       controller.abort(new Error('Run stopped because settings changed.'));
   }
   async tick() {
+    if (this.maintenance) await this.maintenance.tick();
     if (this.active.size) return;
     const claim = this.store.claim();
     if (!claim) return;
@@ -53,9 +59,13 @@ export class Runner {
     const timeout = setTimeout(
       () =>
         controller.abort(
-          new Error('Research exceeded the 90 second time limit.'),
+          new Error(
+            claim.kind === 'dot'
+              ? 'Task exceeded its configured time limit.'
+              : 'Research exceeded the 90 second time limit.',
+          ),
         ),
-      90_000,
+      claim.kind === 'dot' ? this.timeoutMs : 90_000,
     );
     try {
       const settings = this.store.settings();

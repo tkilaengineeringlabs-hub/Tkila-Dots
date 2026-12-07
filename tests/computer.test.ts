@@ -305,3 +305,61 @@ it('gives agents a safe recovery instruction for stale browser or control confli
   ).rejects.not.toThrow(f.config.computerToken);
   expect(f.workspace.computers.audit(f.id)[0].outcome).toBe('failed');
 });
+it('Dot deletion aborts active computer transport across service instances and waits for closure without deleting its storage', async () => {
+  const workspace = new WorkspaceStore(':memory:', 'owner');
+  stores.push(workspace);
+  const dot = workspace.dots()[0],
+    config = {
+      computerSupervisorUrl: 'http://127.0.0.1:8080',
+      computerSupervisorToken: 'test-supervisor',
+      computerToken: 'test-computer',
+      baseUrl: '',
+      runtimeUrl: '',
+      voiceName: 'marin',
+      slackUsers: [],
+    };
+  workspace.computers.patch(dot.id, {
+    enabled: true,
+    browser: true,
+    files: true,
+    shell: true,
+  });
+  let started!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const calls: string[] = [];
+  const transport: typeof fetch = async (input, init) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith('/computers'))
+      return Response.json({
+        computers: [
+          {
+            botId: dot.id,
+            container: `opendots-computer-${dot.id}`,
+            status: 'running',
+            port: 9090,
+            url: 'http://127.0.0.1:9090',
+          },
+        ],
+      });
+    if (url.endsWith('/stop')) return Response.json({ stopped: true });
+    started();
+    return new Promise((_resolve, reject) =>
+      init?.signal?.addEventListener('abort', () => reject(Error('aborted')), {
+        once: true,
+      }),
+    );
+  };
+  const active = new ComputerService(workspace, config, () => false, transport),
+    deleting = new ComputerService(workspace, config, () => false, transport);
+  const request = active.action(dot.id, 'exec', { command: 'sleep 20' });
+  const rejected = expect(request).rejects.toThrow();
+  await ready;
+  workspace.beginDeleteDot(dot.id);
+  await deleting.stopForDeletion(dot.id);
+  await rejected;
+  expect(calls).toContain(`http://127.0.0.1:8080/computers/${dot.id}/stop`);
+  expect(calls.some((url) => url.includes('/delete'))).toBe(false);
+});

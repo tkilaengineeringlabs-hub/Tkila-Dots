@@ -1,3 +1,5 @@
+import { localizeNotice, localizedStatus, t, useLanguage } from './i18n';
+import { LanguageSelector } from './i18n/LanguageSelector';
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { Dot, Memory, State, WorkspaceState } from '../shared/types';
@@ -14,45 +16,20 @@ export function WorkspaceDialog({
   onClose,
   mutate,
 }: {
-  dialog: Dialog;
+  dialog: Exclude<Dialog, { type: 'dot' }>;
   state: State;
   workspace: WorkspaceState;
   onClose: () => void;
   mutate: (path: string, method: string, body?: unknown) => Promise<boolean>;
 }) {
-  const [name, setName] = useState(
-    dialog.type === 'dot' ? (dialog.dot?.name ?? '') : '',
-  );
+  useLanguage();
+  const [name, setName] = useState('');
   const [text, setText] = useState(
-    dialog.type === 'dot'
-      ? (dialog.dot?.instructions ?? '')
-      : dialog.type === 'memory'
-        ? (dialog.memory?.text ?? '')
-        : '',
+    dialog.type === 'memory' ? (dialog.memory?.text ?? '') : '',
   );
-  const [research, setResearch] = useState(
-    dialog.type === 'dot'
-      ? (dialog.dot?.researchAllowed ?? true)
-      : state.settings.researchAllowed,
-  );
-  const [memory, setMemory] = useState(
-    dialog.type === 'dot'
-      ? (dialog.dot?.memoryAllowed ?? true)
-      : state.settings.memoryAllowed,
-  );
-  const [spaceIds, setSpaceIds] = useState(
-    dialog.type === 'dot' ? (dialog.dot?.spaceIds ?? [dialog.spaceId]) : [],
-  );
-  const [defaultSpace, setDefaultSpace] = useState(
-    dialog.type === 'dot' ? (dialog.dot?.spaceId ?? dialog.spaceId) : '',
-  );
+  const [research, setResearch] = useState(state.settings.researchAllowed);
+  const [memory, setMemory] = useState(state.settings.memoryAllowed);
   const [interval, setInterval] = useState('86400');
-  const [learningContainer, setLearningContainer] = useState(
-    dialog.type === 'dot' ? (dialog.dot?.learningContainerId ?? '') : '',
-  );
-  const [skillDelivery, setSkillDelivery] = useState(
-    dialog.type === 'dot' ? (dialog.dot?.skillDeliveryEnabled ?? false) : false,
-  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const container = useRef<HTMLElement>(null);
@@ -89,16 +66,12 @@ export function WorkspaceDialog({
   }, []);
   const title =
     dialog.type === 'space'
-      ? 'A space for something.'
-      : dialog.type === 'dot'
-        ? dialog.dot
-          ? 'Make this Dot yours.'
-          : 'Meet your next specialist.'
-        : dialog.type === 'settings'
-          ? 'Your workspace, your rules.'
-          : dialog.type === 'memory'
-            ? 'Something to remember.'
-            : 'Let your Dot keep time.';
+      ? t('settings.spaceTitle')
+      : dialog.type === 'settings'
+        ? t('settings.title')
+        : dialog.type === 'memory'
+          ? t('settings.memoryTitle')
+          : t('settings.scheduleTitle');
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <section
@@ -111,12 +84,12 @@ export function WorkspaceDialog({
       >
         <button
           className="modal-close icon-button"
-          aria-label="Close dialog"
+          aria-label={t('settings.close')}
           onClick={onClose}
         >
           <X size={18} />
         </button>
-        <span className="eyebrow">OPENDOTS TEMPLATE</span>
+        <span className="eyebrow">{t('settings.template')}</span>
         <h2 id="dialog-title">{title}</h2>
         <form
           onSubmit={async (e) => {
@@ -129,20 +102,6 @@ export function WorkspaceDialog({
             if (dialog.type === 'space') {
               path = '/spaces';
               body = { name, description: text };
-            }
-            if (dialog.type === 'dot') {
-              path = dialog.dot ? `/dots/${dialog.dot.id}` : '/dots';
-              method = dialog.dot ? 'PUT' : 'POST';
-              body = {
-                spaceId: defaultSpace,
-                spaceIds,
-                name,
-                instructions: text,
-                researchAllowed: research,
-                memoryAllowed: memory,
-                learningContainerId: learningContainer.trim() || null,
-                skillDeliveryEnabled: skillDelivery,
-              };
             }
             if (dialog.type === 'settings') {
               path = '/settings';
@@ -165,15 +124,14 @@ export function WorkspaceDialog({
               };
             }
             if (await mutate(path, method, body)) onClose();
-            else
-              setError('Could not save. Review the workspace error and retry.');
+            else setError(t('settings.saveError'));
             setBusy(false);
           }}
         >
-          {(dialog.type === 'space' || dialog.type === 'dot') && (
+          {dialog.type === 'space' && (
             <>
               <label className="field-label" htmlFor="entity-name">
-                Name
+                {t('common.name')}
               </label>
               <input
                 id="entity-name"
@@ -187,13 +145,11 @@ export function WorkspaceDialog({
           {dialog.type !== 'settings' && (
             <>
               <label className="field-label" htmlFor="entity-text">
-                {dialog.type === 'dot'
-                  ? 'Role instructions'
-                  : dialog.type === 'space'
-                    ? 'What belongs here?'
-                    : dialog.type === 'memory'
-                      ? 'Preference or context'
-                      : 'Task to revisit'}
+                {dialog.type === 'space'
+                  ? t('settings.spaceDescription')
+                  : dialog.type === 'memory'
+                    ? t('settings.memoryContext')
+                    : t('settings.taskPrompt')}
               </label>
               <textarea
                 id="entity-text"
@@ -202,60 +158,11 @@ export function WorkspaceDialog({
                 required={dialog.type !== 'space'}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={
-                  dialog.type === 'dot'
-                    ? 'You are a thoughtful research partner. Compare evidence and be clear about uncertainty.'
-                    : ''
-                }
               />
             </>
           )}
-          {dialog.type === 'dot' && (
-            <fieldset className="space-access-fields">
-              <legend>Space access</legend>
-              <p className="muted">
-                Choose where this Dot can read and edit pages.
-              </p>
-              {workspace.spaces.map((space) => (
-                <label className="permission-row" key={space.id}>
-                  <input
-                    type="checkbox"
-                    checked={spaceIds.includes(space.id)}
-                    onChange={(event) => {
-                      const next = event.target.checked
-                        ? [...spaceIds, space.id]
-                        : spaceIds.filter((id) => id !== space.id);
-                      setSpaceIds(next);
-                      if (!next.includes(defaultSpace))
-                        setDefaultSpace(next[0] ?? '');
-                    }}
-                  />
-                  <span>{space.name}</span>
-                </label>
-              ))}
-              <label className="field-label" htmlFor="default-space">
-                Default destination for saved pages
-              </label>
-              <select
-                id="default-space"
-                value={defaultSpace}
-                required
-                onChange={(event) => setDefaultSpace(event.target.value)}
-              >
-                <option value="" disabled>
-                  Choose a Space
-                </option>
-                {workspace.spaces
-                  .filter((space) => spaceIds.includes(space.id))
-                  .map((space) => (
-                    <option key={space.id} value={space.id}>
-                      {space.name}
-                    </option>
-                  ))}
-              </select>
-            </fieldset>
-          )}
-          {(dialog.type === 'dot' || dialog.type === 'settings') && (
+
+          {dialog.type === 'settings' && (
             <>
               <label className="permission-row">
                 <input
@@ -264,11 +171,8 @@ export function WorkspaceDialog({
                   onChange={(e) => setResearch(e.target.checked)}
                 />
                 <span>
-                  <strong>Public-page research</strong>
-                  <small>
-                    Allow the server-side read-only browser tool. Global
-                    settings always take precedence.
-                  </small>
+                  <strong>{t('settings.research')}</strong>
+                  <small>{t('settings.researchHelp')}</small>
                 </span>
               </label>
               <label className="permission-row">
@@ -278,99 +182,48 @@ export function WorkspaceDialog({
                   onChange={(e) => setMemory(e.target.checked)}
                 />
                 <span>
-                  <strong>Use saved memories</strong>
-                  <small>
-                    Include your preferences in new turns. Changing permission
-                    stops active work.
-                  </small>
+                  <strong>{t('settings.memory')}</strong>
+                  <small>{t('settings.memoryHelp')}</small>
                 </span>
               </label>
             </>
           )}
-          {dialog.type === 'dot' && (
-            <fieldset className="space-access-fields">
-              <legend>Automatic Learning</legend>
-              <label className="field-label" htmlFor="learning-container">
-                Learning container ID
-              </label>
-              <input
-                id="learning-container"
-                value={learningContainer}
-                maxLength={64}
-                pattern="[a-z0-9]+(-[a-z0-9]+)*"
-                placeholder="research-workflow"
-                aria-describedby="learning-help"
-                onChange={(event) => {
-                  setLearningContainer(event.target.value);
-                  if (!event.target.value.trim()) setSkillDelivery(false);
-                }}
-              />
-              <p className="muted" id="learning-help">
-                Create this container in your Intelligence project first. New
-                conversations will contribute evidence to it. Leave blank to
-                keep new conversations out of Learning. Existing conversations
-                retain their original assignment.
-              </p>
-              <label className="permission-row">
-                <input
-                  type="checkbox"
-                  checked={skillDelivery}
-                  disabled={!learningContainer.trim()}
-                  onChange={(event) => setSkillDelivery(event.target.checked)}
-                />
-                <span>
-                  <strong>Use published skills</strong>
-                  <small>
-                    Load reviewed skills from each conversation’s assigned
-                    container. Enable delivery in Intelligence too. Turning this
-                    off stops skill loading; it does not stop evidence
-                    collection.
-                  </small>
-                </span>
-              </label>
-              <a
-                href="https://docs.copilotkit.ai/learning"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Set up Learning and review skills ↗
-              </a>
-            </fieldset>
-          )}
+
           {dialog.type === 'schedule' && (
             <>
               <label className="field-label" htmlFor="schedule-interval">
-                Repeat after each successful run
+                {t('settings.repeat')}
               </label>
               <select
                 id="schedule-interval"
                 value={interval}
                 onChange={(e) => setInterval(e.target.value)}
               >
-                <option value="60">Every minute (testing)</option>
-                <option value="3600">Every hour</option>
-                <option value="86400">Every day</option>
-                <option value="604800">Every week</option>
+                <option value="60">{t('settings.everyMinute')}</option>
+                <option value="3600">{t('settings.everyHour')}</option>
+                <option value="86400">{t('settings.everyDay')}</option>
+                <option value="604800">{t('settings.everyWeek')}</option>
               </select>
-              <p className="muted">
-                Runs on the server in this same conversation, even with the tab
-                closed. Failed runs wait for manual retry.
-              </p>
+              <p className="muted">{t('settings.scheduleHelp')}</p>
             </>
           )}
           {dialog.type === 'settings' && (
             <div className="config-note">
-              <strong>Service setup</strong>
+              <LanguageSelector />
+              <strong>{t('settings.service')}</strong>
               <p>
                 {workspace.setup.missing.length
-                  ? `Add ${workspace.setup.missing.join(', ')} to the server environment, then restart.`
-                  : 'Text configuration is present. A successful conversation confirms connectivity.'}
+                  ? t('settings.missingServices', {
+                      services: workspace.setup.missing.join(', '),
+                    })
+                  : t('settings.textReady')}
               </p>
               <p>
-                Slack: {workspace.setup.slack.replaceAll('_', ' ')}. Voice:{' '}
+                Slack: {localizedStatus(workspace.setup.slack)}
+                {t('settings.voiceLabel')}{' '}
                 {workspace.setup.voice
-                  ? 'configuration present'
-                  : 'needs VOICE_API_KEY and VOICE_MODEL'}
+                  ? t('settings.configured')
+                  : t('settings.voiceMissing')}
                 .
               </p>
               <a
@@ -378,23 +231,20 @@ export function WorkspaceDialog({
                 target="_blank"
                 rel="noreferrer"
               >
-                Template setup guide ↗
+                {t('settings.guide')}
               </a>
             </div>
           )}
           {dialog.type === 'memory' && (
-            <p className="muted">
-              Memories are explicit preferences, not automatic learning. Avoid
-              secrets; enabled memories go to your model provider.
-            </p>
+            <p className="muted">{t('settings.memoriesHelp')}</p>
           )}
           {error && (
             <p className="chat-error" role="alert">
-              {error}
+              {localizeNotice(error)}
             </p>
           )}
           <button className="primary full" disabled={busy}>
-            {busy ? 'Saving…' : 'Save'}
+            {busy ? t('common.saving') : t('common.save')}
           </button>
         </form>
       </section>

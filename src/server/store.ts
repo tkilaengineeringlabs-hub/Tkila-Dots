@@ -1,3 +1,5 @@
+import { toolEffect, type ApprovalAction } from '../shared/tool-policy.js';
+import { Routines } from './routines.js';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -11,6 +13,7 @@ import type {
   Settings,
   Task,
   TaskEvent,
+  TaskPhase,
 } from '../shared/types.js';
 
 export type Claim = Task & { lease: string };
@@ -22,10 +25,12 @@ const defaults: Settings = {
 };
 export class Store {
   private db: DatabaseSync;
+  readonly routines: Routines;
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS deleted_dot_work(id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, prompt TEXT NOT NULL, status TEXT NOT NULL, intervalSeconds INTEGER, nextRunAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, error TEXT, lease TEXT, leaseUntil INTEGER);
       CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, taskId TEXT NOT NULL, status TEXT NOT NULL, startedAt INTEGER NOT NULL, finishedAt INTEGER, result TEXT, error TEXT);
@@ -34,9 +39,81 @@ export class Store {
       CREATE INDEX IF NOT EXISTS tasks_due ON tasks(status, nextRunAt);
       CREATE INDEX IF NOT EXISTS runs_task ON runs(taskId, startedAt);
       CREATE INDEX IF NOT EXISTS events_task ON events(taskId, id);`);
+    for (const [column, definition] of [
+      ['approvalAction', 'TEXT'],
+      ['routineId', 'TEXT'],
+      ['automatic', 'INTEGER NOT NULL DEFAULT 0'],
+      ['retryCount', 'INTEGER NOT NULL DEFAULT 0'],
+      ['kind', "TEXT NOT NULL DEFAULT 'scheduled'"],
+      ['dotId', 'TEXT'],
+      ['threadId', 'TEXT'],
+      ['context', "TEXT NOT NULL DEFAULT ''"],
+      ['phase', "TEXT NOT NULL DEFAULT 'idle'"],
+      ['approval', 'TEXT'],
+      ['approvalGrantedAt', 'INTEGER'],
+    ]) {
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(tasks)')
+          .all()
+          .some((field) => field.name === column)
+      )
+        this.db.exec(`ALTER TABLE tasks ADD COLUMN ${column} ${definition}`);
+    }
+    this.routines = new Routines(this.db, (objective, dot) =>
+      this.createTask(objective, null, dot),
+    );
     this.db
       .prepare('INSERT OR IGNORE INTO settings VALUES (1, ?)')
       .run(JSON.stringify(defaults));
+  }
+  /** Startup-only reconciliation: the durable journal outranks a stale lease. */
+  recoverAgentTask(
+    task: Task,
+    run: import('../shared/agent-runs.js').AgentRun,
+  ) {
+    if (run.status === 'recovery_required') {
+      if (task.status !== 'cancelled' && task.status !== 'completed') {
+        if (task.phase !== 'recovery_required')
+          this.invalidate(
+            task,
+            'paused',
+            'Agent run interrupted; recovery required.',
+          );
+        this.db
+          .prepare(
+            "UPDATE tasks SET phase='recovery_required',error=?,nextRunAt=NULL WHERE id=?",
+          )
+          .run(run.error ?? 'recovery_required', task.id);
+      }
+      return;
+    }
+    if (run.status === 'queued' && task.phase === 'recovery_required') {
+      this.action(task.id, 'run');
+      return;
+    }
+    if (task.status !== 'running' || !task.lease) return;
+    const claim = { ...task, lease: task.lease };
+    if (run.status === 'completed') {
+      this.finish(claim, {
+        text: run.result ?? '',
+        sources: [],
+        sample: false,
+      });
+    } else if (run.status === 'failed' || run.status === 'cancelled') {
+      this.invalidate(
+        task,
+        run.status,
+        'Agent run recovery: ' + (run.error ?? run.status),
+      );
+    } else if (run.status === 'queued') {
+      // Completed effects remain in the AgentRun journal; no fresh objective.
+      this.invalidate(
+        task,
+        'queued',
+        'Resuming the persisted AgentRun after restart.',
+      );
+    }
   }
   close() {
     this.db.close();
@@ -82,25 +159,97 @@ export class Store {
       return settings;
     });
   }
+  private decodeTask(row: Record<string, unknown>): Task {
+    return {
+      ...row,
+      approvalAction: row.approvalAction
+        ? JSON.parse(String(row.approvalAction))
+        : null,
+    } as unknown as Task;
+  }
   tasks(): Task[] {
     return this.db
       .prepare('SELECT * FROM tasks ORDER BY createdAt DESC')
-      .all() as unknown as Task[];
+      .all()
+      .map((row) => this.decodeTask(row));
   }
   task(id: string): Task | undefined {
-    return this.db
-      .prepare('SELECT * FROM tasks WHERE id=?')
-      .get(id) as unknown as Task | undefined;
+    const row = this.db.prepare('SELECT * FROM tasks WHERE id=?').get(id);
+    return row ? this.decodeTask(row) : undefined;
   }
-  createTask(prompt: string, intervalSeconds: number | null = null): Task {
+  identifyDotTasks(dotId: string, taskIds: string[]) {
+    for (const id of taskIds)
+      this.db
+        .prepare('UPDATE tasks SET dotId=? WHERE id=? AND dotId IS NULL')
+        .run(dotId, id);
+  }
+  stopDotWork(id: string) {
+    this.db.prepare('INSERT OR IGNORE INTO deleted_dot_work VALUES(?)').run(id);
+    this.db
+      .prepare('UPDATE dot_routines SET enabled=0,deletedAt=? WHERE dotId=?')
+      .run(Date.now(), id);
+    this.db
+      .prepare(
+        "UPDATE routine_occurrences SET status='skipped',lease=NULL,leaseUntil=NULL WHERE routineId IN (SELECT id FROM dot_routines WHERE dotId=?) AND status IN ('pending','creating')",
+      )
+      .run(id);
+  }
+  deleteDotWork(id: string) {
+    this.transaction(() => {
+      this.db
+        .prepare('INSERT OR IGNORE INTO deleted_dot_work VALUES(?)')
+        .run(id);
+      this.db
+        .prepare(
+          'DELETE FROM routine_occurrences WHERE routineId IN (SELECT id FROM dot_routines WHERE dotId=?)',
+        )
+        .run(id);
+      for (const table of ['runs', 'events'])
+        this.db
+          .prepare(
+            `DELETE FROM ${table} WHERE taskId IN (SELECT id FROM tasks WHERE dotId=?)`,
+          )
+          .run(id);
+      for (const table of ['tasks', 'dot_routines', 'work_notifications'])
+        this.db.prepare(`DELETE FROM ${table} WHERE dotId=?`).run(id);
+    });
+  }
+  createTask(
+    prompt: string,
+    intervalSeconds: number | null = null,
+    dot?: { dotId: string; threadId: string; context: string },
+  ): Task {
     const now = Date.now();
+    if (
+      dot &&
+      this.db
+        .prepare('SELECT 1 FROM deleted_dot_work WHERE id=?')
+        .get(dot.dotId)
+    )
+      throw Error('Dot deleted.');
     const id = randomUUID();
     this.db
       .prepare(
-        "INSERT INTO tasks VALUES (?, ?, 'queued', ?, NULL, ?, ?, NULL, NULL, NULL)",
+        "INSERT INTO tasks (id,prompt,status,intervalSeconds,nextRunAt,createdAt,updatedAt,error,lease,leaseUntil,kind,dotId,threadId,context) VALUES (?, ?, 'queued', ?, NULL, ?, ?, NULL, NULL, NULL, ?, ?, ?, ?)",
       )
-      .run(id, prompt, intervalSeconds, now, now);
-    this.event(id, null, 'Task added to the research queue.');
+      .run(
+        id,
+        prompt,
+        intervalSeconds,
+        now,
+        now,
+        dot ? 'dot' : 'scheduled',
+        dot?.dotId ?? null,
+        dot?.threadId ?? null,
+        dot?.context ?? '',
+      );
+    this.event(
+      id,
+      null,
+      dot
+        ? 'Task added to the execution queue.'
+        : 'Task added to the research queue.',
+    );
     return this.task(id)!;
   }
   detail(id: string): Detail | undefined {
@@ -141,7 +290,7 @@ export class Store {
         .run(now, reason, task.lease);
     this.db
       .prepare(
-        'UPDATE tasks SET status=?, lease=NULL, leaseUntil=NULL, updatedAt=? WHERE id=?',
+        "UPDATE tasks SET status=?, lease=NULL, leaseUntil=NULL, phase='idle', updatedAt=? WHERE id=?",
       )
       .run(status, now, task.id);
     this.event(task.id, task.lease, reason);
@@ -151,6 +300,18 @@ export class Store {
       const task = this.task(id);
       if (!task) return undefined;
       if (action === 'run' && task.status === 'running') return task;
+      if (task.phase === 'recovery_required' && action === 'run')
+        this.db.prepare("UPDATE tasks SET phase='idle' WHERE id=?").run(id);
+      if (task.phase === 'waiting_approval' && action !== 'cancel') return task;
+      if (
+        action === 'run' &&
+        ['completed', 'failed', 'cancelled'].includes(task.status)
+      )
+        this.db
+          .prepare(
+            'UPDATE tasks SET approval=NULL, approvalGrantedAt=NULL,approvalAction=NULL WHERE id=?',
+          )
+          .run(id);
       const status =
         action === 'run'
           ? 'queued'
@@ -192,26 +353,52 @@ export class Store {
   claim(now = Date.now()): Claim | null {
     return this.transaction(() => {
       const settings = this.settings();
-      if (settings.paused || !settings.researchAllowed) return null;
+      if (settings.paused) return null;
       const expired = this.db
         .prepare("SELECT * FROM tasks WHERE status='running' AND leaseUntil<=?")
         .all(now) as unknown as Task[];
-      for (const task of expired)
-        this.invalidate(
-          task,
-          'queued',
-          'Previous worker lease expired; safely retrying.',
-        );
+      for (const task of expired) {
+        if (
+          task.automatic &&
+          ((task.retryCount ?? 0) >= 1 || this.hasEffects(task.id))
+        ) {
+          const reason =
+            'Automatic task lease expired again; no further retry.';
+          this.invalidate(task, 'failed', reason);
+          this.db
+            .prepare("UPDATE tasks SET phase='failed',error=? WHERE id=?")
+            .run(reason, task.id);
+          if (task.dotId)
+            this.routines.notify(
+              `${task.id}:${task.lease}:expired`,
+              task.dotId,
+              task.id,
+              task.routineId ?? null,
+              'failed',
+            );
+        } else {
+          this.invalidate(
+            task,
+            'queued',
+            'Previous worker lease expired; safely retrying.',
+          );
+          if (task.automatic)
+            this.db
+              .prepare('UPDATE tasks SET retryCount=retryCount+1 WHERE id=?')
+              .run(task.id);
+        }
+      }
       const task = this.db
         .prepare(
-          "SELECT * FROM tasks WHERE status='queued' OR (status='completed' AND nextRunAt IS NOT NULL AND nextRunAt<=?) ORDER BY createdAt LIMIT 1",
+          "SELECT * FROM tasks WHERE ((status='queued' AND (nextRunAt IS NULL OR nextRunAt<=?)) OR (status='completed' AND nextRunAt IS NOT NULL AND nextRunAt<=?)) AND (? OR kind='dot') ORDER BY createdAt LIMIT 1",
         )
-        .get(now) as unknown as Task | undefined;
+        .get(now, now, +settings.researchAllowed) as unknown as
+        Task | undefined;
       if (!task) return null;
       const lease = randomUUID();
       this.db
         .prepare(
-          "UPDATE tasks SET status='running', lease=?, leaseUntil=?, nextRunAt=NULL, error=NULL, updatedAt=? WHERE id=?",
+          "UPDATE tasks SET status='running', phase='thinking', lease=?, leaseUntil=?, nextRunAt=NULL, error=NULL, updatedAt=? WHERE id=?",
         )
         .run(lease, now + 180_000, now, task.id);
       this.db
@@ -219,7 +406,13 @@ export class Store {
           "INSERT INTO runs VALUES (?, ?, 'running', ?, NULL, NULL, NULL)",
         )
         .run(lease, task.id, now);
-      this.event(task.id, lease, 'Research worker started.');
+      this.event(
+        task.id,
+        lease,
+        task.kind === 'dot'
+          ? 'Dot task execution started.'
+          : 'Research worker started.',
+      );
       return { ...this.task(task.id)!, lease };
     });
   }
@@ -238,7 +431,7 @@ export class Store {
         .run(now, JSON.stringify(result), claim.lease);
       this.db
         .prepare(
-          "UPDATE tasks SET status='completed', lease=NULL, leaseUntil=NULL, updatedAt=?, nextRunAt=? WHERE id=?",
+          "UPDATE tasks SET status='completed', phase='completed', lease=NULL, leaseUntil=NULL, updatedAt=?, nextRunAt=? WHERE id=?",
         )
         .run(
           now,
@@ -248,16 +441,49 @@ export class Store {
       this.event(
         claim.id,
         claim.lease,
-        result.sample
-          ? 'Fictional sample brief ready.'
-          : 'Research brief ready.',
+        task.kind === 'dot'
+          ? 'Task result ready.'
+          : result.sample
+            ? 'Fictional sample brief ready.'
+            : 'Research brief ready.',
       );
+      if (task.dotId)
+        this.routines.notify(
+          `${task.id}:${claim.lease}:completed`,
+          task.dotId,
+          task.id,
+          task.routineId ?? null,
+          'completed',
+        );
       return true;
     });
   }
-  release(claim: Claim, reason: string) {
+  private hasEffects(taskId: string) {
+    return this.detail(taskId)!.events.some(
+      (event) =>
+        event.text.startsWith('Tool: ') &&
+        toolEffect(event.text.slice(6)) !== 'read',
+    );
+  }
+  release(claim: Claim, reason: string, journalSafe = false) {
     this.transaction(() => {
-      if (this.owns(claim)) this.invalidate(claim, 'queued', reason);
+      if (!this.owns(claim)) return;
+      if (claim.automatic && this.hasEffects(claim.id) && !journalSafe) {
+        const failure =
+          'Server stopped after a potentially effectful action; automatic replay disabled.';
+        this.invalidate(claim, 'failed', failure);
+        this.db
+          .prepare("UPDATE tasks SET phase='failed',error=? WHERE id=?")
+          .run(failure, claim.id);
+        if (claim.dotId)
+          this.routines.notify(
+            `${claim.id}:${claim.lease}:stopped`,
+            claim.dotId,
+            claim.id,
+            claim.routineId ?? null,
+            'failed',
+          );
+      } else this.invalidate(claim, 'queued', reason);
     });
   }
   fail(claim: Claim, error: string) {
@@ -271,10 +497,116 @@ export class Store {
         .run(now, error, claim.lease);
       this.db
         .prepare(
-          "UPDATE tasks SET status='failed', lease=NULL, leaseUntil=NULL, error=?, updatedAt=? WHERE id=?",
+          "UPDATE tasks SET status='failed', phase='failed', lease=NULL, leaseUntil=NULL, error=?, updatedAt=? WHERE id=?",
         )
         .run(error, now, claim.id);
       this.event(claim.id, claim.lease, error);
+      const task = this.task(claim.id)!;
+      const unsafe = this.hasEffects(task.id);
+      const retry =
+        task.automatic &&
+        (task.retryCount ?? 0) < 1 &&
+        !unsafe &&
+        /429|502|503|504|rate limit|ECONNRESET|ETIMEDOUT|fetch failed|network error/i.test(
+          error,
+        ) &&
+        !/permission|configur|disabled|missing|401|403|cancel|approval/i.test(
+          error,
+        );
+      if (retry) {
+        this.db
+          .prepare(
+            "UPDATE tasks SET status='queued',phase='idle',nextRunAt=?,retryCount=retryCount+1 WHERE id=?",
+          )
+          .run(now + 60000, task.id);
+        this.event(
+          task.id,
+          null,
+          'Transient failure; one retry scheduled in 60 seconds.',
+        );
+      }
+      if (task.dotId)
+        this.routines.notify(
+          `${task.id}:${claim.lease}:failed`,
+          task.dotId,
+          task.id,
+          task.routineId ?? null,
+          retry ? 'retry' : 'failed',
+        );
+    });
+  }
+  setPhase(claim: Claim, phase: TaskPhase) {
+    this.db
+      .prepare(
+        "UPDATE tasks SET phase=? WHERE id=? AND status='running' AND lease=?",
+      )
+      .run(phase, claim.id, claim.lease);
+  }
+  waitForApproval(claim: Claim, question: string, action?: ApprovalAction) {
+    return this.transaction(() => {
+      if (!this.owns(claim)) throw new Error('Task lease was revoked.');
+      const task = this.task(claim.id)!;
+      if (task.approval === question && task.approvalGrantedAt) return true;
+      this.invalidate(task, 'paused', question);
+      this.db
+        .prepare(
+          "UPDATE tasks SET phase='waiting_approval', approval=?, approvalGrantedAt=NULL,approvalAction=? WHERE id=?",
+        )
+        .run(question, action ? JSON.stringify(action) : null, claim.id);
+      this.db
+        .prepare("UPDATE runs SET status='waiting_approval' WHERE id=?")
+        .run(claim.lease);
+      if (task.dotId && !action?.connectorApprovalId)
+        this.routines.notify(
+          `${task.id}:${claim.lease}:approval`,
+          task.dotId,
+          task.id,
+          task.routineId ?? null,
+          'approval',
+        );
+      return false;
+    });
+  }
+  rejectApproval(id: string): Task | undefined {
+    return this.transaction(() => {
+      const task = this.task(id);
+      if (!task || task.phase !== 'waiting_approval') return undefined;
+      this.invalidate(task, 'cancelled', 'Task approval rejected.');
+      return this.task(id);
+    });
+  }
+  failApproval(id: string, reason: string) {
+    return this.transaction(() => {
+      const task = this.task(id);
+      if (!task || task.phase !== 'waiting_approval') return undefined;
+      this.invalidate(task, 'failed', reason);
+      this.db
+        .prepare(
+          "UPDATE tasks SET phase='failed',error=?,nextRunAt=NULL WHERE id=?",
+        )
+        .run(reason, id);
+      if (task.dotId)
+        this.routines.notify(
+          `${id}:connector-approval-failed`,
+          task.dotId,
+          id,
+          task.routineId ?? null,
+          'failed',
+        );
+      return this.task(id);
+    });
+  }
+  approve(id: string): Task | undefined {
+    return this.transaction(() => {
+      const task = this.task(id);
+      if (!task || task.phase !== 'waiting_approval') return undefined;
+      this.db
+        .prepare(
+          "UPDATE tasks SET status='queued', phase='idle', approvalGrantedAt=?, updatedAt=? WHERE id=?",
+        )
+        .run(Date.now(), Date.now(), id);
+      this.event(id, null, 'Task approval granted.');
+      return this.task(id);
     });
   }
   memories(): Memory[] {

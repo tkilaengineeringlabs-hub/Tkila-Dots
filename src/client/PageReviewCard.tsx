@@ -1,3 +1,4 @@
+import { localizeNotice, t, useLanguage } from './i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Check, FileText, ArrowUpRight } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -23,6 +24,7 @@ export function PageReviewCard({
   toolCallId: string;
   onSaved: () => void;
 }) {
+  useLanguage();
   const draft = pageReviewSchema.safeParse(args);
   const outcome = computerToolResult(result);
   const [savedPage, setSavedPage] = useState<Page>();
@@ -53,9 +55,7 @@ export function PageReviewCard({
       .catch((cause) => {
         if (active)
           setError(
-            cause instanceof Error
-              ? cause.message
-              : 'Could not restore this review.',
+            cause instanceof Error ? cause.message : t('review.restoreError'),
           );
       });
     return () => {
@@ -86,41 +86,37 @@ export function PageReviewCard({
       });
     } catch (cause) {
       setReceiptReady(false);
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not save the approved draft.',
-      );
+      setError(cause instanceof Error ? cause.message : t('review.saveError'));
     } finally {
       pending.current = false;
       setBusy(false);
     }
   };
   return (
-    <section className="page-review-card" aria-label="Review page draft">
+    <section className="page-review-card" aria-label={t('review.title')}>
       <header>
         <FileText size={17} />
         <strong>
           {saved
-            ? 'Saved to your Space'
+            ? t('review.saved')
             : !receiptReady
-              ? 'Checking saved review…'
+              ? t('review.checkingSaved')
               : finished
-                ? 'Review ended'
-                : 'Ready for your review'}
+                ? t('review.ended')
+                : t('review.ready')}
         </strong>
         <span>
           {saved
-            ? 'Approved'
+            ? t('review.approved')
             : !receiptReady
-              ? 'Checking'
+              ? t('review.checking')
               : finished
-                ? 'Not saved'
-                : 'You decide'}
+                ? t('review.notSaved')
+                : t('review.youDecide')}
         </span>
       </header>
       <div className="page-review-body">
-        <h3>{draft.success ? draft.data.title : 'Preparing your draft…'}</h3>
+        <h3>{draft.success ? draft.data.title : t('review.preparing')}</h3>
         {draft.success && (
           <ReactMarkdown
             components={{
@@ -136,13 +132,13 @@ export function PageReviewCard({
           </ReactMarkdown>
         )}
       </div>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{localizeNotice(error)}</p>}
       {!receiptReady && error && (
         <button
           type="button"
           onClick={() => setRestoreAttempt((attempt) => attempt + 1)}
         >
-          Retry review
+          {t('review.retry')}
         </button>
       )}
       <footer>
@@ -156,7 +152,7 @@ export function PageReviewCard({
               )
             }
           >
-            Open page <ArrowUpRight size={15} />
+            {t('pages.open')} <ArrowUpRight size={15} />
           </button>
         )}
         {!finished && respond && receiptReady && (
@@ -169,10 +165,10 @@ export function PageReviewCard({
             >
               <Check size={15} />
               {busy
-                ? 'Saving…'
+                ? t('common.saving')
                 : saved
-                  ? 'Continue conversation'
-                  : 'Approve & save'}
+                  ? t('review.continue')
+                  : t('review.approve')}
             </button>
             {!saved && (
               <button
@@ -180,7 +176,7 @@ export function PageReviewCard({
                 disabled={busy}
                 onClick={() => void decide(false)}
               >
-                Decline
+                {t('review.decline')}
               </button>
             )}
           </>
@@ -188,10 +184,10 @@ export function PageReviewCard({
         {!saved && (
           <small>
             {!receiptReady
-              ? 'Checking whether this draft was already saved.'
+              ? t('review.checkingHelp')
               : finished
-                ? 'No page was saved.'
-                : 'Nothing is saved until you approve.'}
+                ? t('review.noPageSaved')
+                : t('review.approvalHelp')}
           </small>
         )}
       </footer>

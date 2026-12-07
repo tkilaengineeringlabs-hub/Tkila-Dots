@@ -1,6 +1,15 @@
 import type { WebConfig } from './parallel.js';
 import type { SetupStatus } from '../shared/types.js';
 export interface PlatformConfig extends WebConfig {
+  agentRunLimits?: {
+    maxIterations?: number;
+    maxToolCalls?: number;
+    timeoutMs?: number;
+  };
+  googleClientId?: string;
+  googleClientSecret?: string;
+  googleRedirectUri?: string;
+  connectorEncryptionKey?: string;
   intelligenceKey?: string;
   intelligenceApiUrl?: string;
   intelligenceWsUrl?: string;

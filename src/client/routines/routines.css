@@ -1,0 +1,155 @@
+.routine-editor {
+  max-width: 620px;
+  max-height: 90dvh;
+  overflow: auto;
+  position: relative;
+}
+.routine-editor form > label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 16px 0;
+  font-size: 13px;
+}
+.routine-editor input,
+.routine-editor textarea {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  font: inherit;
+  min-width: 0;
+  width: 100%;
+}
+.routine-editor textarea {
+  resize: vertical;
+}
+.routine-kinds,
+.routine-weekdays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.routine-kinds button,
+.routine-weekdays button {
+  font-size: 12px;
+}
+.routine-kinds button[aria-pressed='true'],
+.routine-weekdays button[aria-pressed='true'] {
+  background: var(--surface-hover);
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.routine-time-fields {
+  display: flex;
+  gap: 12px;
+  margin: 16px 0;
+}
+.routine-time-fields label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.routine-list {
+  margin: 24px 0;
+}
+.routine-list > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.routine-list h3,
+.routine-list > header > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.routine-row {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.routine-row > .dot-avatar {
+  flex-shrink: 0;
+}
+.routine-row > div {
+  min-width: 0;
+  flex: 1;
+}
+.routine-title {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.routine-row small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.routine-row p {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.routine-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.routine-controls button {
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.work-activity > section {
+  margin: 24px 0;
+}
+.work-notifications {
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+}
+.work-notifications[open] {
+  max-height: 300px;
+  overflow: auto;
+}
+.work-badge {
+  display: inline-block;
+  min-width: 16px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-radius: 8px;
+  padding: 1px 5px;
+  margin-left: 8px;
+}
+.notification button {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 12px 0;
+}
+.notification small {
+  display: block;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.notification.read {
+  opacity: 0.65;
+}
+.task-approval pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  padding: 12px;
+  border-radius: 8px;
+}

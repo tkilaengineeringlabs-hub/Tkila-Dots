@@ -1,0 +1,1555 @@
+diff --git a/src/server/local-conversations.ts b/src/server/local-conversations.ts
+new file mode 100644
+--- /dev/null
++++ b/src/server/local-conversations.ts
+@@ -0,0 +1,346 @@
++import { pageReviewTool } from '../shared/page-review.js';
++import {
++  AgentRunner,
++  type AgentRunnerRunRequest,
++  type AgentRunnerConnectRequest,
++  type AgentRunnerStopRequest,
++} from '@copilotkit/runtime/v2';
++import { EventType, type BaseEvent, type Message } from '@ag-ui/core';
++import {
++  Observable,
++  ReplaySubject,
++  Subject,
++  lastValueFrom,
++  defaultIfEmpty,
++} from 'rxjs';
++import type { AbstractAgent } from '@ag-ui/client';
++import type { WorkspaceStore } from './workspace.js';
++
++// CopilotKit transport adapter. The application AgentRunner and DotAgent remain unchanged.
++export class LocalConversationTransport extends AgentRunner {
++  readonly ɵsupportsLocalThreadEndpoints = true as const;
++  private active = new Map<
++    string,
++    {
++      agent: AbstractAgent;
++      runId: string;
++      events: ReplaySubject<BaseEvent>;
++      live: Subject<BaseEvent>;
++    }
++  >();
++  constructor(
++    private workspace: WorkspaceStore,
++    private cancelRun: (id: string) => void,
++  ) {
++    super();
++  }
++  listThreads() {
++    return this.workspace
++      .conversations()
++      .filter((t) => t.storage === 'local')
++      .map((t) => ({
++        id: t.id,
++        name: t.title,
++        agentId: t.dotId,
++        organizationId: t.ownerId,
++        createdById: t.ownerId,
++        archived: false,
++        createdAt: new Date(t.createdAt).toISOString(),
++        updatedAt: new Date(t.updatedAt ?? t.createdAt).toISOString(),
++      }));
++  }
++  getThreadMessages(id: string): Message[] {
++    return this.workspace.localSnapshot(id).messages;
++  }
++  getThreadState(id: string) {
++    return this.workspace.localSnapshot(id).state;
++  }
++  getThreadEvents(id: string): BaseEvent[] {
++    return [
++      {
++        type: EventType.MESSAGES_SNAPSHOT,
++        messages: this.getThreadMessages(id),
++      },
++      { type: EventType.STATE_SNAPSHOT, snapshot: this.getThreadState(id) },
++    ];
++  }
++  clearThreads(): void {
++    throw new Error('Global conversation clearing is disabled.');
++  }
++  run(request: AgentRunnerRunRequest): Observable<BaseEvent> {
++    const { threadId, agent, input } = request;
++    this.workspace.requireLocalThread(threadId, agent.agentId);
++    if (this.active.has(threadId))
++      throw new Error('Conversation is already running.');
++    const saved = this.workspace.localSnapshot(threadId);
++    const known = new Map(saved.messages.map((m) => [m.id, m]));
++    for (const message of input.messages) {
++      const previous = known.get(message.id);
++      if (previous && JSON.stringify(previous) !== JSON.stringify(message))
++        throw new Error(
++          'Existing conversation messages cannot be overwritten.',
++        );
++      if (!previous) {
++        const reviewResult =
++          message.role === 'tool' &&
++          saved.messages.some(
++            (m) =>
++              m.role === 'assistant' &&
++              m.toolCalls?.some(
++                (c) =>
++                  c.id === message.toolCallId &&
++                  c.function.name === pageReviewTool.name,
++              ),
++          ) &&
++          this.workspace.runs
++            .list()
++            .some(
++              (r) => r.threadId === threadId && r.status === 'waiting_tool',
++            );
++        if (message.role !== 'user' && !reviewResult)
++          throw new Error(
++            'Only user messages or pending interactive results may be submitted.',
++          );
++        known.set(message.id, message);
++      }
++    }
++    const messages = [...known.values()];
++    this.workspace.saveLocalSnapshot(threadId, messages, saved.state);
++    agent.threadId = threadId;
++    agent.setMessages(messages);
++    agent.setState(saved.state);
++    const events = new ReplaySubject<BaseEvent>(256);
++    const live = new Subject<BaseEvent>();
++    this.active.set(threadId, { agent, runId: input.runId, events, live });
++    const persist = () => {
++      // Deletion must never recreate a thread or write data for a removed Dot.
++      if (
++        this.workspace.conversations().some((t) => t.id === threadId) &&
++        this.workspace.dot(agent.agentId!)
++      )
++        this.workspace.saveLocalSnapshot(threadId, agent.messages, agent.state);
++    };
++    // SDK subscribers apply events to the same DotAgent. A detached browser does not cancel work.
++    void agent
++      .runAgent(input, {
++        onEvent: ({ event }) => {
++          if (String(event.type).startsWith('REASONING')) return;
++          if (event.type === EventType.MESSAGES_SNAPSHOT)
++            event = {
++              ...event,
++              messages: (event.messages as Message[]).filter(
++                (m) => m.role !== 'reasoning',
++              ),
++            };
++          events.next(event);
++          live.next(event);
++          if (event.type === EventType.RUN_STARTED) {
++            const snapshot = { type: EventType.MESSAGES_SNAPSHOT, messages };
++            events.next(snapshot);
++            live.next(snapshot);
++          }
++        },
++        onMessagesChanged: persist,
++        onStateChanged: persist,
++      })
++      .then(
++        () => {
++          persist();
++          this.active.delete(threadId);
++          events.complete();
++          live.complete();
++        },
++        () => {
++          persist();
++          const error: BaseEvent = {
++            type: EventType.RUN_ERROR,
++            message: 'Local conversation run failed.',
++            code: 'LOCAL_RUN_FAILED',
++          };
++          this.active.delete(threadId);
++          events.next(error);
++          live.next(error);
++          events.complete();
++          live.complete();
++        },
++      )
++      .catch(() => {
++        const error: BaseEvent = {
++          type: EventType.RUN_ERROR,
++          message: 'Local conversation persistence failed.',
++          code: 'CONVERSATION_STORE_ERROR',
++        };
++        events.next(error);
++        live.next(error);
++        events.complete();
++        live.complete();
++      })
++      .finally(() => {
++        this.active.delete(threadId);
++      });
++    return events.asObservable();
++  }
++  connect(request: AgentRunnerConnectRequest): Observable<BaseEvent> {
++    this.workspace.requireLocalThread(request.threadId, request.agentId);
++    return new Observable((subscriber) => {
++      for (const event of this.getThreadEvents(request.threadId))
++        subscriber.next(event);
++      const running = this.active.get(request.threadId);
++      if (running) return running.live.subscribe(subscriber);
++      subscriber.complete();
++    });
++  }
++  async isRunning({ threadId }: { threadId: string }) {
++    return this.active.has(threadId);
++  }
++  async stop({ threadId, runId }: AgentRunnerStopRequest) {
++    const running = this.active.get(threadId);
++    if (!running || (runId && running.runId !== runId)) return false;
++    for (const run of this.workspace.runs
++      .list()
++      .filter(
++        (r) =>
++          r.threadId === threadId &&
++          ['queued', 'running', 'waiting_tool', 'waiting_approval'].includes(
++            r.status,
++          ),
++      ))
++      this.cancelRun(run.id);
++    running.agent.abortRun();
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      await Promise.race([
++        Promise.all([
++          running.agent.detachActiveRun(),
++          lastValueFrom(running.live.pipe(defaultIfEmpty(undefined))),
++        ]),
++        new Promise((_, reject) => {
++          timer = setTimeout(
++            () =>
++              reject(
++                new Error(
++                  'Local runtime cancellation has not settled. Retry after the model request closes.',
++                ),
++              ),
++            15000,
++          );
++        }),
++      ]);
++    } finally {
++      if (timer) clearTimeout(timer);
++    }
++    return true;
++  }
++  async stopAll() {
++    for (const threadId of this.active.keys()) await this.stop({ threadId });
++  }
++  async stopDot(dotId: string) {
++    for (const [threadId, run] of this.active)
++      if (run.agent.agentId === dotId) await this.stop({ threadId });
++  }
++}
++
++export function temporaryIntelligenceFailure(error: unknown): boolean {
++  if (!error || typeof error !== 'object') return false;
++  const e = error as {
++    status?: number;
++    name?: string;
++    cause?: { code?: string };
++    code?: string;
++  };
++  if (typeof e.status === 'number') return [502, 503, 504].includes(e.status);
++  return (
++    ['TimeoutError', 'AbortError'].includes(e.name ?? '') ||
++    [
++      'ECONNRESET',
++      'ECONNREFUSED',
++      'ENOTFOUND',
++      'EAI_AGAIN',
++      'ETIMEDOUT',
++      'UND_ERR_CONNECT_TIMEOUT',
++    ].includes(e.cause?.code ?? e.code ?? '')
++  );
++}
++export class IntelligenceCircuit {
++  private failures = 0;
++  private retryAt = 0;
++  private pending?: Promise<boolean>;
++  constructor(
++    private cooldown = 30000,
++    private timeout = 8000,
++  ) {}
++  isOpen() {
++    return this.retryAt > Date.now();
++  }
++  async attempt(operation: () => Promise<unknown>): Promise<boolean> {
++    // A simultaneous caller waits for the probe; it cannot bypass an auth failure.
++    if (this.pending) {
++      const healthy = await this.pending;
++      if (!healthy && this.retryAt > Date.now()) return false;
++      return this.attempt(operation);
++    }
++    if (this.retryAt && Date.now() < this.retryAt) return false;
++    const pending = this.probe(operation);
++    this.pending = pending;
++    try {
++      return await pending;
++    } finally {
++      if (this.pending === pending) this.pending = undefined;
++    }
++  }
++  private async probe(operation: () => Promise<unknown>): Promise<boolean> {
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    try {
++      await Promise.race([
++        operation(),
++        new Promise((_, reject) => {
++          timer = setTimeout(
++            () =>
++              reject(
++                new DOMException(
++                  'Intelligence request timed out.',
++                  'TimeoutError',
++                ),
++              ),
++            this.timeout,
++          );
++        }),
++      ]);
++      this.failures = 0;
++      this.retryAt = 0;
++      return true;
++    } catch (error) {
++      if (!temporaryIntelligenceFailure(error)) {
++        this.failures = 0;
++        this.retryAt = 0;
++        const status =
++          error && typeof error === 'object' && 'status' in error
++            ? Number(error.status)
++            : 422;
++        throw new IntelligenceUnavailableError(
++          [401, 403].includes(status)
++            ? 'INTELLIGENCE_AUTH_FAILED'
++            : 'INVALID_CONFIGURATION',
++          status,
++        );
++      }
++      if (process.env.NODE_ENV === 'development')
++        console.info(
++          '[conversations] RUNTIME_UNAVAILABLE: using local persistence',
++        );
++      if (++this.failures >= 2) this.retryAt = Date.now() + this.cooldown;
++      return false;
++    } finally {
++      if (timer) clearTimeout(timer);
++    }
++  }
++}
++
++export class IntelligenceUnavailableError extends Error {
++  constructor(
++    readonly code: string,
++    readonly status: number,
++  ) {
++    super(code);
++  }
++}
+diff --git a/src/server/platform.ts b/src/server/platform.ts
+--- a/src/server/platform.ts
++++ b/src/server/platform.ts
+@@ -1,3 +1,7 @@
++import {
++  LocalConversationTransport,
++  IntelligenceCircuit,
++} from './local-conversations.js';
+ import { DeveloperService } from './developer/service.js';
+ import { AgentRunner } from './agent-runs/runner.js';
+ import { lastValueFrom, toArray } from 'rxjs';
+@@ -29,11 +33,17 @@
+   readonly computers: ComputerService;
+   readonly intelligence?: CopilotKitIntelligence;
+   readonly handler?: CopilotHonoApp;
++  readonly localHandler?: CopilotHonoApp;
++  readonly localTransport: LocalConversationTransport;
++  private conversationCircuit = new IntelligenceCircuit();
+   constructor(
+     readonly store: Store,
+     readonly workspace: WorkspaceStore,
+     readonly config: PlatformConfig,
+   ) {
++    this.localTransport = new LocalConversationTransport(workspace, (id) =>
++      this.agentRunner.cancel(id),
++    );
+     this.developer = new DeveloperService(workspace);
+     this.connectors = new ConnectorRegistry(workspace, store, config);
+     this.connectors.setDeveloper(this.developer);
+@@ -57,23 +67,42 @@
+           this.connectors,
+           run.id,
+         );
++        const local = workspace.requireThread(run.threadId).storage === 'local';
++        if (local) {
++          agent.threadId = run.threadId;
++          const snapshot = workspace.localSnapshot(run.threadId);
++          agent.setMessages(snapshot.messages);
++          agent.setState(snapshot.state);
++        }
+         const stop = () => agent.abortRun();
+         signal.addEventListener('abort', stop, { once: true });
+         try {
++          const input = {
++            threadId: run.threadId,
++            runId: run.id,
++            state: {},
++            context: [],
++            tools: [],
++            forwardedProps: {},
++            messages: local
++              ? []
++              : [
++                  {
++                    id: run.sourceId,
++                    role: 'user' as const,
++                    content: run.objective,
++                  },
++                ],
++          };
+           const events = await lastValueFrom(
+-            agent
+-              .run({
+-                threadId: run.threadId,
+-                runId: run.id,
+-                state: {},
+-                context: [],
+-                tools: [],
+-                forwardedProps: {},
+-                messages: [
+-                  { id: run.sourceId, role: 'user', content: run.objective },
+-                ],
+-              })
+-              .pipe(toArray()),
++            (local
++              ? this.localTransport.run({
++                  threadId: run.threadId,
++                  agent,
++                  input,
++                })
++              : agent.run(input)
++            ).pipe(toArray()),
+           );
+           if (
+             events.some((e) => e.type === 'RUN_ERROR') &&
+@@ -107,7 +136,31 @@
+     }
+     this.pages = new PageService(workspace, () => {
+       this.requireReady();
+-      return this.intelligence!;
++      return {
++        getOrCreateThread: async (input) => {
++          const existing = workspace
++            .conversations()
++            .find((t) => t.id === input.threadId);
++          if (existing) {
++            workspace.requireThread(existing.id, input.agentId);
++            return existing;
++          }
++          const cloud = await this.conversationCircuit.attempt(() =>
++            this.intelligence!.getOrCreateThread(input),
++          );
++          return workspace.bindThread(
++            input.threadId,
++            input.agentId,
++            input.name,
++            false,
++            cloud ? 'cloud' : 'local',
++          );
++        },
++        getThreadMessages: async (input) =>
++          workspace.requireThread(input.threadId).storage === 'local'
++            ? workspace.localSnapshot(input.threadId)
++            : this.intelligence!.getThreadMessages(input),
++      };
+     });
+     if (!config.intelligenceKey) return;
+     this.intelligence = new CopilotKitIntelligence({
+@@ -143,30 +196,36 @@
+       });
+       channels.push(slack);
+     }
++    const agents = async () =>
++      Object.fromEntries(
++        workspace
++          .dots()
++          .map((dot) => [
++            dot.id,
++            new DotAgent(
++              store,
++              workspace,
++              config,
++              dot.id,
++              false,
++              this.connectors,
++            ),
++          ]),
++      );
+     const runtime = new CopilotRuntime({
+       intelligence: this.intelligence,
+       identifyUser: async () => ({
+         id: workspace.ownerId,
+         name: 'OpenDots owner',
+       }),
+-      agents: async () =>
+-        Object.fromEntries(
+-          workspace
+-            .dots()
+-            .map((dot) => [
+-              dot.id,
+-              new DotAgent(
+-                store,
+-                workspace,
+-                config,
+-                dot.id,
+-                false,
+-                this.connectors,
+-              ),
+-            ]),
+-        ),
++      agents,
+       channels,
+       generateThreadNames: true,
++    });
++    this.localHandler = createCopilotHonoHandler({
++      runtime: new CopilotRuntime({ agents, runner: this.localTransport }),
++      basePath: '/api/copilotkit-local',
++      cors: { origin: [] },
+     });
+     this.handler = createCopilotHonoHandler({
+       runtime,
+@@ -207,33 +266,41 @@
+     }
+   }
+   async stop() {
++    await this.localTransport.stopAll();
+     await this.handler?.channels?.stop();
+   }
+   async createConversation(dotId: string, title: string, taskOnly = false) {
+     this.requireReady();
+     if (!this.workspace.dot(dotId)) throw new Error('Dot not found.');
+     const id = randomUUID();
+-    try {
+-      await this.intelligence!.createThread({
++    const cloud = await this.conversationCircuit.attempt(() =>
++      this.intelligence!.createThread({
+         threadId: id,
+         userId: this.workspace.ownerId,
+         agentId: dotId,
+         name: title,
+-      });
+-    } catch {
+-      throw new Error(
+-        'Intelligence could not create this conversation. Check the runtime key and connection.',
+-      );
+-    }
+-    return this.workspace.bindThread(id, dotId, title, taskOnly);
+-  }
++      }),
++    );
++    // Pin each conversation to one backend. Never replay local effects into the cloud.
++    return this.workspace.bindThread(
++      id,
++      dotId,
++      title,
++      taskOnly,
++      cloud ? 'cloud' : 'local',
++    );
++  }
++
+   async history(threadId: string): Promise<string> {
+     this.requireReady();
+     this.workspace.requireThread(threadId);
+-    const history = await this.intelligence!.getThreadMessages({
+-      threadId,
+-      userId: this.workspace.ownerId,
+-    });
++    const history =
++      this.workspace.requireThread(threadId).storage === 'local'
++        ? this.workspace.localSnapshot(threadId)
++        : await this.intelligence!.getThreadMessages({
++            threadId,
++            userId: this.workspace.ownerId,
++          });
+     return history.messages
+       .filter((message) => ['user', 'assistant'].includes(message.role))
+       .slice(-12)
+@@ -256,8 +323,30 @@
+         .clone()
+         .json()
+         .catch(() => null);
++    const local = new URL(request.url).pathname.startsWith(
++      '/api/copilotkit-local/',
++    );
+     try {
+-      validateRuntimeScope(request, this.workspace, body);
++      const canonical = local
++        ? new Request(
++            request.url.replace('/api/copilotkit-local/', '/api/copilotkit/'),
++            { method: request.method },
++          )
++        : request;
++      validateRuntimeScope(canonical, this.workspace, body);
++      const path = new URL(canonical.url).pathname;
++      const threadId =
++        body && typeof body === 'object' && 'threadId' in body
++          ? String(body.threadId)
++          : path
++              .match(/\/threads\/([^/]+)|\/stop\/([^/]+)/)
++              ?.slice(1)
++              .find(Boolean);
++      if (
++        threadId &&
++        (this.workspace.requireThread(threadId).storage === 'local') !== local
++      )
++        throw new Error('Conversation transport mismatch.');
+     } catch (error) {
+       return Response.json(
+         {
+@@ -269,7 +358,21 @@
+         { status: 403 },
+       );
+     }
+-    return this.handler.fetch(request);
++    if (
++      !local &&
++      request.method === 'GET' &&
++      new URL(request.url).pathname === '/api/copilotkit/threads' &&
++      this.conversationCircuit.isOpen()
++    ) {
++      const agentId = new URL(request.url).searchParams.get('agentId');
++      return Response.json({
++        threads: this.localTransport
++          .listThreads()
++          .filter((t) => !agentId || t.agentId === agentId),
++        nextCursor: null,
++      });
++    }
++    return (local ? this.localHandler! : this.handler).fetch(request);
+   }
+   async turn(
+     threadId: string,
+@@ -280,7 +383,12 @@
+     this.requireReady();
+     const thread = this.workspace.requireThread(threadId);
+     return runThreadTurn(
+-      this.config.runtimeUrl,
++      thread.storage === 'local'
++        ? this.config.runtimeUrl.replace(
++            /\/copilotkit\/?$/,
++            '/copilotkit-local',
++          )
++        : this.config.runtimeUrl,
+       this.config.ownerToken
+         ? { Authorization: `Bearer ${this.config.ownerToken}` }
+         : {},
+diff --git a/src/server/workspace.ts b/src/server/workspace.ts
+--- a/src/server/workspace.ts
++++ b/src/server/workspace.ts
+@@ -2,6 +2,7 @@
+   wizardSkillChangesSchema,
+   type WizardSkillChanges,
+ } from '../shared/dot-capabilities.js';
++import type { Message } from '@ag-ui/core';
+ import { DeveloperProjects } from './developer/store.js';
+ import { AgentRunStore } from './agent-runs/store.js';
+ import { ConnectorStore } from './connectors/store.js';
+@@ -36,6 +37,7 @@
+       CREATE TABLE IF NOT EXISTS deleted_dots(id TEXT PRIMARY KEY,deletedAt INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, createdAt INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS dots(id TEXT PRIMARY KEY, spaceId TEXT NOT NULL, name TEXT NOT NULL, instructions TEXT NOT NULL, researchAllowed INTEGER NOT NULL, memoryAllowed INTEGER NOT NULL, createdAt INTEGER NOT NULL);
++      CREATE TABLE IF NOT EXISTS local_conversations(threadId TEXT PRIMARY KEY, messages TEXT NOT NULL, state TEXT NOT NULL);
+       CREATE TABLE IF NOT EXISTS thread_bindings(id TEXT PRIMARY KEY, dotId TEXT NOT NULL, ownerId TEXT NOT NULL, title TEXT NOT NULL, createdAt INTEGER NOT NULL);
+       CREATE TABLE IF NOT EXISTS task_threads(taskId TEXT PRIMARY KEY, threadId TEXT NOT NULL);
+       CREATE TABLE IF NOT EXISTS task_discussions(threadId TEXT PRIMARY KEY, taskId TEXT NOT NULL, runId TEXT NOT NULL, UNIQUE(taskId,runId));
+@@ -49,6 +51,8 @@
+       ['dots', 'skillDeliveryEnabled', 'INTEGER NOT NULL DEFAULT 0'],
+       ['thread_bindings', 'learningContainerId', 'TEXT'],
+       ['thread_bindings', 'taskOnly', 'INTEGER NOT NULL DEFAULT 0'],
++      ['thread_bindings', 'storage', "TEXT NOT NULL DEFAULT 'cloud'"],
++      ['thread_bindings', 'updatedAt', 'INTEGER'],
+     ]) {
+       if (
+         !this.db
+@@ -185,6 +189,7 @@
+     this.db.exec('BEGIN IMMEDIATE');
+     try {
+       for (const table of [
++        'local_conversations',
+         'calls',
+         'captures',
+         'page_reviews',
+@@ -399,6 +404,7 @@
+     dotId: string,
+     title: string,
+     taskOnly = false,
++    storage: 'cloud' | 'local' = 'cloud',
+   ): Conversation {
+     const dot = this.dot(dotId);
+     if (!dot) throw new Error('Dot not found.');
+@@ -408,12 +414,15 @@
+       ownerId: this.ownerId,
+       title,
+       createdAt: Date.now(),
+-      learningContainerId: dot.learningContainerId ?? null,
++      storage,
++      updatedAt: Date.now(),
++      learningContainerId:
++        storage === 'local' ? null : (dot.learningContainerId ?? null),
+       taskOnly: +taskOnly,
+     };
+     this.db
+       .prepare(
+-        'INSERT INTO thread_bindings (id, dotId, ownerId, title, createdAt, learningContainerId, taskOnly) VALUES (?, ?, ?, ?, ?, ?, ?)',
++        'INSERT INTO thread_bindings (id, dotId, ownerId, title, createdAt, learningContainerId, taskOnly, storage, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+       )
+       .run(
+         id,
+@@ -423,8 +432,57 @@
+         value.createdAt,
+         value.learningContainerId ?? null,
+         +taskOnly,
++        storage,
++        value.updatedAt!,
+       );
+     return value;
++  }
++  requireLocalThread(id: string, dotId?: string) {
++    const thread = this.requireThread(id, dotId);
++    if (thread.storage !== 'local' || !this.dot(thread.dotId))
++      throw new Error('Local conversation scope denied.');
++    return thread;
++  }
++  localSnapshot(id: string): {
++    messages: Message[];
++    state: Record<string, unknown>;
++  } {
++    this.requireLocalThread(id);
++    const row = this.db
++      .prepare('SELECT * FROM local_conversations WHERE threadId=?')
++      .get(id);
++    return row
++      ? {
++          messages: JSON.parse(String(row.messages)),
++          state: JSON.parse(String(row.state)),
++        }
++      : { messages: [], state: {} };
++  }
++  saveLocalSnapshot(
++    id: string,
++    messages: Message[],
++    state: Record<string, unknown>,
++  ) {
++    this.requireLocalThread(id);
++    this.db.exec('BEGIN IMMEDIATE');
++    try {
++      this.db
++        .prepare(
++          'INSERT INTO local_conversations VALUES (?,?,?) ON CONFLICT(threadId) DO UPDATE SET messages=excluded.messages,state=excluded.state',
++        )
++        .run(
++          id,
++          JSON.stringify(messages.filter((m) => m.role !== 'reasoning')),
++          JSON.stringify(state),
++        );
++      this.db
++        .prepare('UPDATE thread_bindings SET updatedAt=? WHERE id=?')
++        .run(Date.now(), id);
++      this.db.exec('COMMIT');
++    } catch (error) {
++      this.db.exec('ROLLBACK');
++      throw error;
++    }
+   }
+   requireThread(id: string, dotId?: string): Conversation {
+     const thread = this.conversations().find((thread) => thread.id === id);
+diff --git a/src/server/headless.ts b/src/server/headless.ts
+--- a/src/server/headless.ts
++++ b/src/server/headless.ts
+@@ -1,3 +1,4 @@
++import { HttpAgent } from '@ag-ui/client';
+ import { IntelligenceAgent } from '@copilotkit/core';
+ import type { Message } from '@ag-ui/core';
+ import { randomUUID } from 'node:crypto';
+@@ -14,11 +15,17 @@
+   return content;
+ }
+ 
+-const runtimeInfoSchema = z.object({
+-  mode: z.literal('intelligence'),
+-  intelligence: z.object({ wsUrl: z.url() }),
+-  agents: z.record(z.string(), z.unknown()),
+-});
++const runtimeInfoSchema = z.discriminatedUnion('mode', [
++  z.object({
++    mode: z.literal('intelligence'),
++    intelligence: z.object({ wsUrl: z.url() }),
++    agents: z.record(z.string(), z.unknown()),
++  }),
++  z.object({
++    mode: z.literal('sse'),
++    agents: z.record(z.string(), z.unknown()),
++  }),
++]);
+ 
+ export async function runThreadTurn(
+   runtimeUrl: string,
+@@ -38,17 +45,32 @@
+     throw new Error('The selected Dot is unavailable in the runtime.');
+   // Core's runtime discovery is browser-only. Use the SDK's Node-compatible
+   // Intelligence agent for voice compute and scheduled server turns.
+-  const agent = new IntelligenceAgent({
+-    url: info.intelligence.wsUrl,
+-    runtimeUrl,
+-    agentId: dotId,
+-    headers,
+-    fetch: (input, init) =>
+-      fetch(input, {
+-        ...init,
+-        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+-      }),
+-  });
++  const agent =
++    info.mode === 'sse'
++      ? new HttpAgent({
++          url: `${runtimeUrl}/agent/${encodeURIComponent(dotId)}/run`,
++          headers,
++          fetch: (input, init) =>
++            fetch(input, {
++              ...init,
++              signal: init?.signal
++                ? AbortSignal.any([signal, init.signal])
++                : signal,
++            }),
++        })
++      : new IntelligenceAgent({
++          url: info.intelligence.wsUrl,
++          runtimeUrl,
++          agentId: dotId,
++          headers,
++          fetch: (input, init) =>
++            fetch(input, {
++              ...init,
++              signal: init?.signal
++                ? AbortSignal.any([signal, init.signal])
++                : signal,
++            }),
++        });
+   agent.threadId = threadId;
+   let runError: Error | undefined;
+   const subscription = agent.subscribe({
+@@ -72,6 +94,6 @@
+   } finally {
+     signal.removeEventListener('abort', stop);
+     subscription.unsubscribe();
+-    await agent.detachActiveRun();
++    if (agent instanceof IntelligenceAgent) await agent.detachActiveRun();
+   }
+ }
+diff --git a/src/server/workspace-routes.ts b/src/server/workspace-routes.ts
+--- a/src/server/workspace-routes.ts
++++ b/src/server/workspace-routes.ts
+@@ -1,3 +1,4 @@
++import { IntelligenceUnavailableError } from './local-conversations.js';
+ import { wizardSkillChangesSchema } from '../shared/dot-capabilities.js';
+ import {
+   dotAppearanceInputSchema,
+@@ -216,8 +217,17 @@
+     platform.workspace.anchorCall(c.req.param('id'), data.data.anchorMessageId);
+     return c.json(await voice.end(c.req.param('id'), data.data.transcript));
+   });
++  app.all('/copilotkit-local/*', (c) => platform.handle(c.req.raw));
+   app.all('/copilotkit/*', (c) => platform.handle(c.req.raw));
+   app.onError((error, c) => {
++    if (error instanceof IntelligenceUnavailableError) {
++      if (process.env.NODE_ENV === 'development')
++        console.warn(`[conversations] ${error.code}`);
++      return c.json(
++        { error: error.code },
++        error.status === 401 ? 401 : error.status === 403 ? 403 : 422,
++      );
++    }
+     const text = error.message;
+     const known =
+       /^(Setup|Voice setup|Dot |Space |Specialist |Conversation |Call |This call|End the current|Voice provider|An audio|Intelligence could not)/.test(
+diff --git a/src/server/app.ts b/src/server/app.ts
+--- a/src/server/app.ts
++++ b/src/server/app.ts
+@@ -122,6 +122,7 @@
+         ))
+         platform.agentRunner.cancel(run.id);
+       try {
++        await platform.localTransport.stopDot(id);
+         await platform.developer.cancelDot(id);
+         await platform.connectors.stopDot(id);
+         await voice?.stopDot(id);
+diff --git a/src/shared/types.ts b/src/shared/types.ts
+--- a/src/shared/types.ts
++++ b/src/shared/types.ts
+@@ -107,6 +107,8 @@
+   skillDeliveryEnabled?: boolean;
+ }
+ export interface Conversation {
++  storage?: 'cloud' | 'local';
++  updatedAt?: number;
+   taskOnly?: number;
+   id: string;
+   dotId: string;
+diff --git a/src/client/App.tsx b/src/client/App.tsx
+--- a/src/client/App.tsx
++++ b/src/client/App.tsx
+@@ -1086,7 +1086,12 @@
+   );
+   return configured ? (
+     <CopilotKitProvider
+-      runtimeUrl="/api/copilotkit"
++      key={thread?.storage === 'local' ? 'local' : 'cloud'}
++      runtimeUrl={
++        thread?.storage === 'local'
++          ? '/api/copilotkit-local'
++          : '/api/copilotkit'
++      }
+       headers={authHeaders()}
+       enableInspector={false}
+     >
+diff --git a/src/client/ThreadList.tsx b/src/client/ThreadList.tsx
+--- a/src/client/ThreadList.tsx
++++ b/src/client/ThreadList.tsx
+@@ -36,6 +36,11 @@
+           <Plus size={14} />
+         </button>
+       </div>
++      {local.find((thread) => thread.id === selected)?.storage === 'local' && (
++        <p className="sidebar-empty" role="status">
++          {t('chat.localMode')}
++        </p>
++      )}
+       {threads.error && <p className="sidebar-error">{t('chat.syncError')}</p>}
+       {local.map((thread) => {
+         const remote = threads.threads.find((item) => item.id === thread.id);
+diff --git a/src/client/PageConversation.tsx b/src/client/PageConversation.tsx
+--- a/src/client/PageConversation.tsx
++++ b/src/client/PageConversation.tsx
+@@ -6,7 +6,8 @@
+ import type { Page } from '../server/pages';
+ import { Chat } from './Chat';
+ import { PageChatRequests } from './page-chat-requests';
+-import { api } from './api';
++import { CopilotKitProvider } from '@copilotkit/react-core/v2';
++import { api, authHeaders } from './api';
+ export function PageConversation({
+   page,
+   workspace,
+@@ -99,18 +100,34 @@
+             <X size={17} />
+           </button>
+         </div>
+-        <Chat
+-          key={thread.id}
+-          thread={thread}
+-          dot={dot}
+-          initialPrompt={pending}
+-          onConsumed={() => setPending(undefined)}
+-          voiceReady={workspace.setup.voice}
+-          calls={workspace.calls.filter((call) => call.threadId === thread.id)}
+-          paused={paused}
+-          onSaved={onRefresh}
+-          onSchedule={() => onSchedule(thread.id)}
+-        />
++        {thread.storage === 'local' && (
++          <p role="status">{t('chat.localMode')}</p>
++        )}
++        <CopilotKitProvider
++          key={thread.storage ?? 'cloud'}
++          runtimeUrl={
++            thread.storage === 'local'
++              ? '/api/copilotkit-local'
++              : '/api/copilotkit'
++          }
++          headers={authHeaders()}
++          enableInspector={false}
++        >
++          <Chat
++            key={thread.id}
++            thread={thread}
++            dot={dot}
++            initialPrompt={pending}
++            onConsumed={() => setPending(undefined)}
++            voiceReady={workspace.setup.voice}
++            calls={workspace.calls.filter(
++              (call) => call.threadId === thread.id,
++            )}
++            paused={paused}
++            onSaved={onRefresh}
++            onSchedule={() => onSchedule(thread.id)}
++          />
++        </CopilotKitProvider>
+       </aside>
+     );
+   if (!dot)
+diff --git a/src/client/i18n/en.ts b/src/client/i18n/en.ts
+--- a/src/client/i18n/en.ts
++++ b/src/client/i18n/en.ts
+@@ -1,4 +1,5 @@
+ export const en = {
++  'chat.localMode': 'Cloud synchronization unavailable. Working locally.',
+   'agentRuns.step.validation_passed': 'Validation passed',
+   'agentRuns.step.validation_failed': 'Validation failed',
+   'developer.activity.project_list_files': 'Inspecting project',
+diff --git a/src/client/i18n/es.ts b/src/client/i18n/es.ts
+--- a/src/client/i18n/es.ts
++++ b/src/client/i18n/es.ts
+@@ -1,5 +1,7 @@
+ import type { TranslationKey } from './en';
+ export const es: Record<TranslationKey, string> = {
++  'chat.localMode':
++    'Sincronización en la nube no disponible. Trabajando localmente.',
+   'agentRuns.step.validation_passed': 'Validación completada',
+   'agentRuns.step.validation_failed': 'Validación falló',
+   'developer.activity.project_list_files': 'Inspeccionando proyecto',
+diff --git a/tests/local-conversations.test.ts b/tests/local-conversations.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/local-conversations.test.ts
+@@ -0,0 +1,539 @@
++import { afterEach, expect, it, vi } from 'vitest';
++import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { randomBytes, randomUUID } from 'node:crypto';
++import { lastValueFrom, toArray } from 'rxjs';
++import { Platform } from '../src/server/platform';
++import { WorkspaceStore } from '../src/server/workspace';
++import { Store } from '../src/server/store';
++import { DotAgent } from '../src/server/dot-agent';
++import {
++  IntelligenceCircuit,
++  temporaryIntelligenceFailure,
++} from '../src/server/local-conversations';
++import { completion } from './fixtures/model-stream';
++const cleanup: (() => void)[] = [];
++afterEach(() => {
++  vi.restoreAllMocks();
++  vi.useRealTimers();
++  cleanup
++    .splice(0)
++    .reverse()
++    .forEach((f) => f());
++});
++function fixture() {
++  const dir = mkdtempSync(join(tmpdir(), 'tkila-local-'));
++  const file = join(dir, 'db.sqlite');
++  const workspace = new WorkspaceStore(file, 'owner');
++  const store = new Store(file);
++  const config = {
++    intelligenceKey: 'fixture',
++    apiKey: 'fixture',
++    model: 'fixture',
++    baseUrl: 'https://model.fixture/v1',
++    runtimeUrl: 'http://localhost/api/copilotkit',
++    voiceName: 'marin',
++    slackUsers: [],
++    connectorEncryptionKey: randomBytes(32).toString('base64'),
++  };
++  const platform = new Platform(store, workspace, config);
++  cleanup.push(() => {
++    workspace.close();
++    store.close();
++    rmSync(dir, { recursive: true, force: true });
++  });
++  return {
++    dir,
++    file,
++    workspace,
++    store,
++    config,
++    platform,
++    dot: workspace.dots()[0],
++  };
++}
++it('healthy Intelligence keeps cloud creation and authenticates; 401/403/configuration never become local', async () => {
++  const f = fixture();
++  const create = vi
++    .spyOn(f.platform.intelligence!, 'createThread')
++    .mockResolvedValue({} as never);
++  expect(
++    (await f.platform.createConversation(f.dot.id, 'normal')).storage,
++  ).toBe('cloud');
++  for (const status of [401, 403, 400, 422, 500]) {
++    create.mockRejectedValueOnce(
++      Object.assign(new Error('safe fixture'), { status }),
++    );
++    await expect(
++      f.platform.createConversation(f.dot.id, 'denied'),
++    ).rejects.toMatchObject({ status });
++  }
++  expect(f.workspace.conversations()).toHaveLength(1);
++});
++it('503 creates local, runs SAME DotAgent, streams SSE and persists across reopening with isolated Dots and deletion', async () => {
++  const f = fixture();
++  vi.spyOn(f.platform.intelligence!, 'createThread').mockRejectedValue(
++    Object.assign(new Error('outage'), { status: 503 }),
++  );
++  const thread = await f.platform.createConversation(f.dot.id, 'local');
++  expect(thread.storage).toBe('local');
++  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
++    if (!String(url).startsWith('https://model.fixture/v1'))
++      throw new Error('Unexpected network request');
++    return completion({ content: 'Local DotAgent response' });
++  });
++  const response = await f.platform.handle(
++    new Request(
++      'http://localhost/api/copilotkit-local/agent/' + f.dot.id + '/run',
++      {
++        method: 'POST',
++        headers: { 'Content-Type': 'application/json' },
++        body: JSON.stringify({
++          threadId: thread.id,
++          runId: randomUUID(),
++          messages: [{ id: 'user', role: 'user', content: 'hello' }],
++          tools: [],
++          context: [],
++          state: {},
++          forwardedProps: {},
++        }),
++      },
++    ),
++  );
++  expect(response.status).toBe(200);
++  const stream = await response.text();
++  expect(stream).toContain('Local DotAgent response');
++  expect(
++    f.workspace
++      .localSnapshot(thread.id)
++      .messages.some((m) => m.role === 'assistant'),
++  ).toBe(true);
++  const reopened = new WorkspaceStore(f.file, 'owner');
++  expect(
++    reopened
++      .localSnapshot(thread.id)
++      .messages.some((m) => m.role === 'assistant'),
++  ).toBe(true);
++  reopened.close();
++  const other = f.workspace.createDot(f.dot.spaceId, 'B', 'B', true, true);
++  const b = await f.platform.createConversation(other.id, 'B');
++  expect(() => f.workspace.requireLocalThread(thread.id, other.id)).toThrow();
++  f.workspace.beginDeleteDot(f.dot.id);
++  f.workspace.deleteDotData(f.dot.id);
++  expect(f.platform.localTransport.listThreads().map((t) => t.id)).toEqual([
++    b.id,
++  ]);
++  expect(f.workspace.localSnapshot(b.id).messages).toEqual([]);
++  expect(
++    (
++      await f.platform.handle(
++        new Request('http://localhost/api/copilotkit-local/info'),
++      )
++    ).status,
++  ).toBe(200);
++});
++it('local Developer Skill invokes real authorized filesystem tools', async () => {
++  const f = fixture();
++  f.workspace.capabilities.save(f.dot.id, {
++    ...f.workspace.capabilities.get(f.dot),
++    skills: ['programming'],
++  });
++  const root = join(f.dir, 'project');
++  mkdirSync(root);
++  writeFileSync(
++    join(root, 'package.json'),
++    ' {"name":"real-project","scripts":{"test":"vitest"}}',
++  );
++  const project = f.workspace.projects.authorize(f.dot.id, {
++    name: 'project',
++    rootPath: root,
++  });
++  vi.spyOn(f.platform.intelligence!, 'createThread').mockRejectedValue(
++    Object.assign(new Error('outage'), { status: 503 }),
++  );
++  const thread = await f.platform.createConversation(f.dot.id, 'inspect');
++  let n = 0;
++  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
++    if (!String(url).startsWith('https://model.fixture/v1'))
++      throw new Error('Unexpected network');
++    return ++n === 1
++      ? completion(
++          {
++            tool_calls: [
++              {
++                index: 0,
++                id: 'read',
++                type: 'function',
++                function: {
++                  name: 'project_read_file',
++                  arguments: JSON.stringify({
++                    projectId: project.id,
++                    path: 'package.json',
++                  }),
++                },
++              },
++            ],
++          },
++          'tool_calls',
++        )
++      : completion({ content: 'real-project uses vitest' });
++  });
++  const agent = new DotAgent(
++    f.store,
++    f.workspace,
++    f.config,
++    f.dot.id,
++    false,
++    f.platform.connectors,
++  );
++  agent.agentId = f.dot.id;
++  const events = await lastValueFrom(
++    f.platform.localTransport
++      .run({
++        threadId: thread.id,
++        agent,
++        input: {
++          threadId: thread.id,
++          runId: randomUUID(),
++          messages: [
++            {
++              id: 'user',
++              role: 'user',
++              content: 'Read package.json without changes',
++            },
++          ],
++          state: {},
++          tools: [],
++          context: [],
++          forwardedProps: {},
++        },
++      })
++      .pipe(toArray()),
++  );
++  expect(events.some((e) => e.type === 'TOOL_CALL_RESULT')).toBe(true);
++  expect(
++    JSON.stringify(f.workspace.localSnapshot(thread.id).messages),
++  ).toContain('real-project');
++  expect(f.workspace.runs.list().some((r) => r.dotId === f.dot.id)).toBe(true);
++});
++it('timeout fallback, breaker cooldown, recovery and authorization classification', async () => {
++  vi.useFakeTimers();
++  const circuit = new IntelligenceCircuit(100, 10);
++  const stalled = () => new Promise(() => {});
++  const a = circuit.attempt(stalled);
++  await vi.advanceTimersByTimeAsync(11);
++  expect(await a).toBe(false);
++  const b = circuit.attempt(stalled);
++  await vi.advanceTimersByTimeAsync(11);
++  expect(await b).toBe(false);
++  const probe = vi.fn(async () => {});
++  expect(await circuit.attempt(probe)).toBe(false);
++  expect(probe).not.toHaveBeenCalled();
++  await vi.advanceTimersByTimeAsync(101);
++  expect(await circuit.attempt(probe)).toBe(true);
++  expect(
++    temporaryIntelligenceFailure({ status: 401, name: 'TimeoutError' }),
++  ).toBe(false);
++  expect(temporaryIntelligenceFailure({ cause: { code: 'ENOTFOUND' } })).toBe(
++    true,
++  );
++  expect(temporaryIntelligenceFailure(new Error('configuration'))).toBe(false);
++});
++it('recovery affects only new conversations, local history is pinned and cross-transport access is denied', async () => {
++  const f = fixture();
++  vi.spyOn(f.platform.intelligence!, 'createThread')
++    .mockRejectedValueOnce(Object.assign(new Error('outage'), { status: 503 }))
++    .mockResolvedValue({} as never);
++  const local = await f.platform.createConversation(f.dot.id, 'local');
++  const cloud = await f.platform.createConversation(f.dot.id, 'cloud');
++  expect(local.storage).toBe('local');
++  expect(cloud.storage).toBe('cloud');
++  expect(
++    (
++      await f.platform.handle(
++        new Request(
++          'http://localhost/api/copilotkit/threads/' + local.id + '/messages',
++        ),
++      )
++    ).status,
++  ).toBe(403);
++  expect(
++    (
++      await f.platform.handle(
++        new Request(
++          'http://localhost/api/copilotkit-local/threads/' +
++            cloud.id +
++            '/messages',
++        ),
++      )
++    ).status,
++  ).toBe(403);
++  expect(f.workspace.requireThread(local.id).storage).toBe('local');
++});
++it('headless Tasks/voice use the same local SSE runtime with complete persisted history', async () => {
++  const f = fixture();
++  vi.spyOn(f.platform.intelligence!, 'createThread').mockRejectedValue(
++    Object.assign(new Error('outage'), { status: 503 }),
++  );
++  const thread = await f.platform.createConversation(f.dot.id, 'headless');
++  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
++    if (String(url).startsWith('http://localhost/api/'))
++      return f.platform.handle(new Request(url as string, init));
++    if (String(url).startsWith('https://model.fixture/v1'))
++      return completion({ content: 'Headless local response' });
++    throw new Error('Unexpected network request');
++  });
++  expect(
++    await f.platform.turn(thread.id, 'first', new AbortController().signal),
++  ).toBe('Headless local response');
++  expect(
++    await f.platform.turn(thread.id, 'second', new AbortController().signal),
++  ).toBe('Headless local response');
++  expect(
++    f.workspace
++      .localSnapshot(thread.id)
++      .messages.filter((m) => m.role === 'user'),
++  ).toHaveLength(2);
++  expect(
++    f.workspace
++      .localSnapshot(thread.id)
++      .messages.filter((m) => m.role === 'assistant'),
++  ).toHaveLength(2);
++});
++it.each([502, 504])(
++  'HTTP %s and network outages use local persistence',
++  async (status) => {
++    const f = fixture();
++    vi.spyOn(f.platform.intelligence!, 'createThread').mockRejectedValue(
++      Object.assign(new Error('outage'), { status }),
++    );
++    expect(
++      (await f.platform.createConversation(f.dot.id, 'fallback')).storage,
++    ).toBe('local');
++  },
++);
++it('simultaneous requests cannot hide authentication failures while probing', async () => {
++  const circuit = new IntelligenceCircuit();
++  let reject!: (e: unknown) => void;
++  const first = circuit.attempt(
++    () =>
++      new Promise((_, r) => {
++        reject = r;
++      }),
++  );
++  const operation = vi.fn(async () => {});
++  const second = circuit.attempt(operation);
++  reject(Object.assign(new Error('denied'), { status: 403 }));
++  await expect(first).rejects.toMatchObject({ status: 403 });
++  await expect(second).rejects.toMatchObject({ status: 403 });
++  expect(operation).not.toHaveBeenCalled();
++});
++it('local Developer approval resumes the same run, persists the answer and never repeats completed writes', async () => {
++  const f = fixture();
++  f.workspace.capabilities.save(f.dot.id, {
++    ...f.workspace.capabilities.get(f.dot),
++    skills: ['programming'],
++  });
++  const root = join(f.dir, 'project');
++  mkdirSync(root);
++  writeFileSync(join(root, 'delete.txt'), 'to remove');
++  const project = f.workspace.projects.authorize(f.dot.id, {
++    name: 'project',
++    rootPath: root,
++  });
++  vi.spyOn(f.platform.intelligence!, 'createThread').mockRejectedValue(
++    Object.assign(new Error('outage'), { status: 503 }),
++  );
++  const thread = await f.platform.createConversation(f.dot.id, 'approval');
++  const { createHash } = await import('node:crypto');
++  let n = 0;
++  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
++    if (!String(url).startsWith('https://model.fixture/v1'))
++      throw new Error('Unexpected network');
++    const call =
++      n++ === 0
++        ? {
++            name: 'project_create_file',
++            args: {
++              projectId: project.id,
++              path: 'created.js',
++              content: 'created once',
++            },
++          }
++        : n === 2
++          ? {
++              name: 'project_delete_file',
++              args: {
++                projectId: project.id,
++                path: 'delete.txt',
++                expectedHash: createHash('sha256')
++                  .update('to remove')
++                  .digest('hex'),
++              },
++            }
++          : undefined;
++    return call
++      ? completion(
++          {
++            tool_calls: [
++              {
++                index: 0,
++                id: 'call-' + n,
++                type: 'function',
++                function: {
++                  name: call.name,
++                  arguments: JSON.stringify(call.args),
++                },
++              },
++            ],
++          },
++          'tool_calls',
++        )
++      : completion({ content: 'Approved change completed' });
++  });
++  const agent = new DotAgent(
++    f.store,
++    f.workspace,
++    f.config,
++    f.dot.id,
++    false,
++    f.platform.connectors,
++  );
++  const input = {
++    threadId: thread.id,
++    runId: randomUUID(),
++    messages: [
++      {
++        id: 'original-user',
++        role: 'user' as const,
++        content: 'Create created.js and remove delete.txt',
++      },
++    ],
++    state: {},
++    tools: [],
++    context: [],
++    forwardedProps: {},
++  };
++  await lastValueFrom(
++    f.platform.localTransport
++      .run({ threadId: thread.id, agent, input })
++      .pipe(toArray()),
++  );
++  const run = f.workspace.runs.list()[0];
++  expect(run.status).toBe('waiting_approval');
++  f.platform.connectors.accept(run.waitingApprovalId!);
++  await f.platform.connectors.runApproved(run.waitingApprovalId!);
++  await f.platform.agentRunner.tick();
++  await f.platform.agentRunner.tick();
++  expect(f.workspace.runs.list()).toHaveLength(1);
++  expect(f.workspace.runs.get(run.id)?.status).toBe('completed');
++  expect(
++    f.workspace
++      .localSnapshot(thread.id)
++      .messages.filter((m) => m.role === 'user'),
++  ).toHaveLength(1);
++  expect(
++    JSON.stringify(f.workspace.localSnapshot(thread.id).messages),
++  ).toContain('Approved change completed');
++  expect(
++    f.workspace.runs
++      .steps(run.id)
++      .filter((s) => s.tool === 'project_create_file'),
++  ).toHaveLength(1);
++});
++it('refresh hydrates SDK messages via local connect without replaying side effects', async () => {
++  const f = fixture();
++  const thread = f.workspace.bindThread(
++    'refresh',
++    f.dot.id,
++    'refresh',
++    false,
++    'local',
++  );
++  f.workspace.saveLocalSnapshot(
++    thread.id,
++    [
++      { id: 'u', role: 'user', content: 'previous' },
++      { id: 'a', role: 'assistant', content: 'saved reply' },
++    ],
++    {},
++  );
++  const { ProxiedCopilotRuntimeAgent } = await import('@copilotkit/core');
++  const agent = new ProxiedCopilotRuntimeAgent({
++    agentId: f.dot.id,
++    runtimeMode: 'sse',
++    transport: 'rest',
++    runtimeUrl: 'http://localhost/api/copilotkit-local',
++    fetch: async (url, init) =>
++      f.platform.handle(new Request(url as string, init)),
++  });
++  agent.threadId = thread.id;
++  await agent.connectAgent();
++  expect(agent.messages.map((m) => m.id)).toEqual(['u', 'a']);
++  expect(f.workspace.runs.list()).toHaveLength(0);
++});
++it('explicit stop cancels the same DotAgent and prevents further local work', async () => {
++  const f = fixture();
++  const thread = f.workspace.bindThread(
++    'cancel',
++    f.dot.id,
++    'cancel',
++    false,
++    'local',
++  );
++  let ready!: () => void;
++  const started = new Promise<void>((r) => {
++    ready = r;
++  });
++  let finish!: (response: Response) => void;
++  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
++    if (!String(url).startsWith('https://model.fixture/v1'))
++      return Response.json({});
++    ready();
++    return new Promise<Response>((resolve) => {
++      finish = resolve;
++    });
++  });
++  const agent = new DotAgent(
++    f.store,
++    f.workspace,
++    f.config,
++    f.dot.id,
++    false,
++    f.platform.connectors,
++  );
++  const result = lastValueFrom(
++    f.platform.localTransport
++      .run({
++        threadId: thread.id,
++        agent,
++        input: {
++          threadId: thread.id,
++          runId: 'cancel-run',
++          messages: [{ id: 'u', role: 'user', content: 'hello' }],
++          tools: [],
++          context: [],
++          state: {},
++          forwardedProps: {},
++        },
++      })
++      .pipe(toArray()),
++  );
++  await started;
++  expect(
++    await f.platform.localTransport.stop({
++      threadId: thread.id,
++      runId: 'wrong-run',
++    }),
++  ).toBe(false);
++  const stopping = f.platform.localTransport.stop({
++    threadId: thread.id,
++    runId: 'cancel-run',
++  });
++  finish(completion({ content: 'Late model response must not execute tools' }));
++  expect(await stopping).toBe(true);
++  await result;
++  await new Promise((resolve) => setTimeout(resolve, 100));
++  expect(f.workspace.runs.list()[0].status).toBe('cancelled');
++});

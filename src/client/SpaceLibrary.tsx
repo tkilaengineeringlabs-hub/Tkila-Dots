@@ -1,3 +1,4 @@
+import { formatDate, t, useLanguage } from './i18n';
 import { useMemo, useState } from 'react';
 import {
   FileText,
@@ -15,7 +16,7 @@ export function pageExcerpt(content: string) {
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/^\s*(?:[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/gm, '')
-    .replace(/```[\s\S]*?```/g, 'Code block')
+    .replace(/```[\s\S]*?```/g, t('editor.codeBlock'))
     .replace(/!?\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[#>*_`|~]/g, '')
     .replace(/\s+/g, ' ')
@@ -33,6 +34,7 @@ export function SpaceLibrary({
   onPage: (id: string) => void;
   onNew: () => void;
 }) {
+  useLanguage();
   const [query, setQuery] = useState('');
   const [layout, setLayout] = useState<'grid' | 'list'>('grid');
   const [sort, setSort] = useState('recent');
@@ -54,53 +56,53 @@ export function SpaceLibrary({
   return (
     <section
       className="space-library"
-      aria-label={`${space.name} page library`}
+      aria-label={t('library.namedLabel', { name: space.name })}
     >
       <header className="library-heading">
         <div>
-          <span className="library-eyebrow">SPACE</span>
+          <span className="library-eyebrow">{t('library.space')}</span>
           <h1>{space.name}</h1>
           {space.description && <p>{space.description}</p>}
         </div>
         <button className="document-primary" onClick={onNew}>
-          <Plus size={17} /> New page
+          <Plus size={17} /> {t('pages.new')}
         </button>
       </header>
       <div className="library-tools">
         <label className="library-search">
           <Search size={17} />
           <input
-            aria-label="Search pages"
-            placeholder="Search pages"
+            aria-label={t('pages.search')}
+            placeholder={t('pages.search')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </label>
         <label className="library-sort">
-          <span className="sr-only">Sort pages</span>
+          <span className="sr-only">{t('pages.sort')}</span>
           <select
-            aria-label="Sort pages"
+            aria-label={t('pages.sort')}
             value={sort}
             onChange={(e) => setSort(e.target.value)}
           >
-            <option value="recent">Recently edited</option>
-            <option value="name">Name A–Z</option>
+            <option value="recent">{t('pages.recent')}</option>
+            <option value="name">{t('pages.nameSort')}</option>
           </select>
         </label>
         <div
           className="library-view-toggle"
           role="group"
-          aria-label="Library view"
+          aria-label={t('library.view')}
         >
           <button
-            aria-label="Grid view"
+            aria-label={t('library.grid')}
             aria-pressed={layout === 'grid'}
             onClick={() => setLayout('grid')}
           >
             <LayoutGrid size={17} />
           </button>
           <button
-            aria-label="List view"
+            aria-label={t('library.list')}
             aria-pressed={layout === 'list'}
             onClick={() => setLayout('list')}
           >
@@ -109,9 +111,14 @@ export function SpaceLibrary({
         </div>
       </div>
       <div className="library-section-label">
-        <h2>{query ? 'Search results' : 'All pages'}</h2>
+        <h2>{query ? t('library.searchResults') : t('pages.all')}</h2>
         <span>
-          {filtered.length} {filtered.length === 1 ? 'page' : 'pages'}
+          {t(
+            filtered.length === 1
+              ? 'library.pageCount_one'
+              : 'library.pageCount_other',
+            { count: filtered.length },
+          )}
         </span>
       </div>
       {filtered.length ? (
@@ -127,14 +134,16 @@ export function SpaceLibrary({
               </span>
               <div className="library-card-body">
                 <h3>{page.title}</h3>
-                <p>
-                  {pageExcerpt(page.content) ||
-                    'An empty page, ready to write.'}
-                </p>
+                <p>{pageExcerpt(page.content) || t('library.emptyPage')}</p>
                 <div className="library-page-meta">
-                  <span title={new Date(page.updatedAt).toLocaleString()}>
-                    Edited{' '}
-                    {new Date(page.updatedAt).toLocaleDateString(undefined, {
+                  <span
+                    title={formatDate(page.updatedAt, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  >
+                    {t('library.edited')}{' '}
+                    {formatDate(page.updatedAt, {
                       month: 'short',
                       day: 'numeric',
                     })}
@@ -156,15 +165,11 @@ export function SpaceLibrary({
       ) : (
         <div className="library-empty">
           <FileText size={30} strokeWidth={1.3} />
-          <h2>{query ? 'No matching pages' : 'No pages yet'}</h2>
-          <p>
-            {query
-              ? 'Try a different title or phrase.'
-              : 'Create your first page to start organizing this Space.'}
-          </p>
+          <h2>{query ? t('library.noMatches') : t('pages.empty')}</h2>
+          <p>{query ? t('library.searchHelp') : t('library.emptyHelp')}</p>
           {!query && (
             <button className="document-primary" onClick={onNew}>
-              <Plus size={16} /> New page
+              <Plus size={16} /> {t('pages.new')}
             </button>
           )}
         </div>

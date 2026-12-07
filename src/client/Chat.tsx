@@ -1,3 +1,7 @@
+import type { AgentRun } from '../shared/agent-runs';
+import ReactMarkdown from 'react-markdown';
+import { useApprovalRequests } from './approvals/useApprovalRequests';
+import { localizeNotice, t, useLanguage } from './i18n';
 import { PageReviewCard } from './PageReviewCard';
 import { pageReviewSchema, pageReviewTool } from '../shared/page-review';
 import { contextualMessage, type PageContext } from './page-context';
@@ -41,7 +45,9 @@ export function Chat({
   onSaved,
   onSchedule,
   onComputer,
+  agentRuns = [],
 }: {
+  agentRuns?: AgentRun[];
   thread: Conversation;
   dot: Dot;
   initialPrompt?: string;
@@ -53,6 +59,7 @@ export function Chat({
   onSchedule: () => void;
   onComputer?: () => void;
 }) {
+  useLanguage();
   const { agent, isReady } = useAgent({
     agentId: `chat-${thread.id}`,
     runtimeAgentId: dot.id,
@@ -77,10 +84,7 @@ export function Chat({
         if (active) setPageContext(page);
       })
       .catch(() => {
-        if (active)
-          setContextError(
-            'Conversation context could not load. Retry before sending your message.',
-          );
+        if (active) setContextError(t('chat.contextError'));
       });
     return () => {
       active = false;
@@ -117,14 +121,15 @@ export function Chat({
       })
       .catch((e) => {
         if (active)
-          setError(
-            e instanceof Error ? e.message : 'Conversation could not connect.',
-          );
+          setError(e instanceof Error ? e.message : t('chat.connectionError'));
       });
     return () => {
       active = false;
     };
   }, [agent, copilotkit, isReady]);
+  const approvalEvents = useApprovalRequests(
+    `/conversations/${thread.id}/approval-events`,
+  );
   const send = async (text: string) => {
     if (!text.trim() || running || !loaded || !contextReady || paused) return;
     setError('');
@@ -140,16 +145,10 @@ export function Chat({
     try {
       const result = await copilotkit.runAgent({ agent });
       if (!result.newMessages.some((message) => message.role === 'assistant'))
-        throw new Error(
-          'The current turn returned no response. Check the runtime connection and retry.',
-        );
+        throw new Error(t('chat.emptyResponse'));
       onSaved();
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'The turn failed. Your conversation remains saved.',
-      );
+      setError(e instanceof Error ? e.message : t('chat.turnError'));
     } finally {
       setRunning(false);
     }
@@ -161,9 +160,20 @@ export function Chat({
       void send(initialPrompt);
     }
   }, [loaded, contextReady, paused, initialPrompt]);
+  const approvalReceiptVersion = approvalEvents.requests
+    .map((a) => `${a.id}:${a.status}`)
+    .join('|');
+  const runReceiptVersion = agentRuns
+    .map((r) => `${r.id}:${r.status}:${r.resumeCount}`)
+    .join('|');
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' });
-  }, [agent.messages.length, running]);
+  }, [
+    agent.messages.length,
+    running,
+    approvalReceiptVersion,
+    runReceiptVersion,
+  ]);
   useEffect(() => {
     if (paused && voice.status !== 'idle') void voice.end();
   }, [paused]);
@@ -227,6 +237,7 @@ export function Chat({
       <header className="chat-persona">
         <Mascot
           identity={dot.id}
+          appearance={dot.appearance}
           name={dot.name}
           small
           state={running ? 'working' : paused ? 'paused' : 'idle'}
@@ -235,21 +246,21 @@ export function Chat({
           <strong>{dot.name}</strong>
           <span>
             {paused
-              ? 'Paused'
+              ? t('status.paused')
               : running
-                ? 'Thinking…'
+                ? t('chat.thinking')
                 : loaded && contextReady
-                  ? 'Here with you'
-                  : 'Connecting to your conversation…'}
+                  ? t('chat.ready')
+                  : t('chat.connecting')}
           </span>
         </div>
         <div className="chat-persona-actions">
           <button
             className="icon-button"
-            aria-label="Save conversation as page"
+            aria-label={t('chat.savePage')}
             disabled={running}
             onClick={async () => {
-              const title = window.prompt('Page title', thread.title);
+              const title = window.prompt(t('pages.title'), thread.title);
               if (!title) return;
               try {
                 const page = await api<Page>(
@@ -259,11 +270,7 @@ export function Chat({
                 );
                 location.hash = `/spaces/${page.spaceId}/pages/${page.id}`;
               } catch (e) {
-                setError(
-                  e instanceof Error
-                    ? e.message
-                    : 'Could not save conversation.',
-                );
+                setError(e instanceof Error ? e.message : t('chat.saveError'));
               }
             }}
           >
@@ -271,7 +278,7 @@ export function Chat({
           </button>
           <button
             className="icon-button"
-            aria-label="Schedule a task in this conversation"
+            aria-label={t('chat.schedule')}
             onClick={onSchedule}
           >
             <Clock3 size={18} />
@@ -279,13 +286,9 @@ export function Chat({
           <button
             className={`icon-button ${voice.status === 'active' ? 'on-call' : ''}`}
             aria-label={
-              voice.status === 'idle' ? 'Start voice call' : 'End voice call'
+              voice.status === 'idle' ? t('call.start') : t('call.endLabel')
             }
-            title={
-              voiceReady
-                ? 'Talk with your Dot'
-                : 'Voice setup requires VOICE_API_KEY and VOICE_MODEL'
-            }
+            title={voiceReady ? t('call.talk') : t('call.setupRequired')}
             disabled={!voiceReady || paused || !loaded || !contextReady}
             onClick={() =>
               voice.status === 'idle' ? void voice.start() : void voice.end()
@@ -301,25 +304,25 @@ export function Chat({
       </header>
       {pageContext && (
         <div className="page-chat-context">
-          Working on{' '}
+          {t('chat.workingOn')}{' '}
           <a href={`/#/spaces/${pageContext.spaceId}/pages/${pageContext.id}`}>
             {pageContext.title}
           </a>
         </div>
       )}
       <div className="chat-transcript">
-        {!visible.length && (
+        {!visible.length && !approvalEvents.requests.length && (
           <div className="chat-welcome">
-            <span className="eyebrow">A LITTLE SPACE TO THINK</span>
-            <h1>What’s on your mind?</h1>
+            <span className="eyebrow">{t('chat.eyebrow')}</span>
+            <h1>{t('chat.emptyTitle')}</h1>
             <p>{dot.instructions}</p>
-            <p className="muted">
-              Your conversation stays with this Dot, across text and calls.
-            </p>
+            <p className="muted">{t('chat.emptyDescription')}</p>
           </div>
         )}
         <ChatTranscript
           messages={visible}
+          approvals={approvalEvents.requests}
+          onApprovalChanged={approvalEvents.refresh}
           calls={calls}
           renderTools={(message) => (
             <CopilotChatToolCallsView
@@ -333,22 +336,34 @@ export function Chat({
             <span />
             <span />
             <span />
-            <span>{dot.name} is thinking</span>
+            <span>{t('chat.dotThinking', { name: dot.name })}</span>
           </div>
         )}
+        {agentRuns
+          .filter(
+            (r) =>
+              r.sourceType === 'chat' &&
+              r.resumeCount > 0 &&
+              r.status === 'completed',
+          )
+          .map((r) => (
+            <article key={r.id} className="chat-bubble assistant" role="status">
+              <ReactMarkdown>{r.result ?? ''}</ReactMarkdown>
+            </article>
+          ))}
         <div ref={bottom} />
       </div>
       {contextError && (
         <div className="chat-error" role="alert">
-          {contextError}
+          {localizeNotice(contextError)}
           <button onClick={() => setContextAttempt((value) => value + 1)}>
-            Retry context
+            {t('chat.retryContext')}
           </button>
         </div>
       )}
       {(error || voice.error) && (
         <div className="chat-error" role="alert">
-          {error || voice.error}
+          {localizeNotice(error || voice.error)}
           {error && (
             <button
               onClick={() => {
@@ -359,7 +374,7 @@ export function Chat({
                   .catch((e) => setError(e.message));
               }}
             >
-              Reconnect
+              {t('chat.reconnect')}
             </button>
           )}
         </div>
@@ -380,7 +395,7 @@ export function Chat({
           <div className="source-input">
             <Link2 size={15} />
             <input
-              aria-label="Source page URL"
+              aria-label={t('chat.sourceUrl')}
               type="url"
               value={source}
               onChange={(e) => setSource(e.target.value)}
@@ -389,7 +404,7 @@ export function Chat({
             <button
               type="button"
               className="icon-button"
-              aria-label="Remove source"
+              aria-label={t('chat.removeSource')}
               onClick={() => {
                 setSourceOpen(false);
                 setSource('');
@@ -403,14 +418,14 @@ export function Chat({
           <button
             type="button"
             className="icon-button"
-            aria-label="Add source page link"
+            aria-label={t('chat.addSource')}
             onClick={() => setSourceOpen(!sourceOpen)}
           >
             <Link2 size={19} />
           </button>
           <textarea
-            aria-label="Message your Dot"
-            placeholder={`Message ${dot.name}…`}
+            aria-label={t('chat.message')}
+            placeholder={t('chat.placeholder', { name: dot.name })}
             rows={1}
             value={draft}
             maxLength={4000}
@@ -426,7 +441,7 @@ export function Chat({
             <button
               type="button"
               className="send-button"
-              aria-label="Stop response"
+              aria-label={t('chat.stop')}
               onClick={() => copilotkit.stopAgent({ agent })}
             >
               <Square size={16} />
@@ -434,7 +449,7 @@ export function Chat({
           ) : (
             <button
               className="send-button"
-              aria-label="Send message"
+              aria-label={t('chat.send')}
               disabled={!draft.trim() || !loaded || !contextReady || paused}
             >
               <ArrowUp size={19} />
@@ -442,9 +457,7 @@ export function Chat({
           )}
         </div>
         <div className="chat-compose-note">
-          {voiceReady
-            ? 'Text and voice, one conversation.'
-            : 'Text is ready. Voice needs separate server configuration.'}
+          {voiceReady ? t('chat.voiceReady') : t('chat.voiceUnavailable')}
         </div>
       </form>
     </div>

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, authHeaders } from './api';
 export function useVoice(
@@ -73,11 +74,7 @@ export function useVoice(
         });
       onSaved();
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Call ended, but its receipt could not be saved.',
-      );
+      setError(e instanceof Error ? e.message : t('call.receiptError'));
     } finally {
       closeMedia();
       session.current = undefined;
@@ -115,7 +112,7 @@ export function useVoice(
           })
           .catch(() => {
             if (session.current !== current) return;
-            setError('Call control connection was lost.');
+            setError(t('call.controlLost'));
             void end();
           });
     }, 2000);
@@ -160,10 +157,7 @@ export function useVoice(
         if (current.cancelled) return;
         audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
         void audio.play().catch(() => {
-          if (!current.cancelled)
-            setError(
-              'Audio playback was blocked. Check your browser audio permissions.',
-            );
+          if (!current.cancelled) setError(t('call.audioBlocked'));
         });
       };
       pc.onconnectionstatechange = () => {
@@ -179,7 +173,7 @@ export function useVoice(
             );
         }
         if (['failed', 'disconnected'].includes(pc.connectionState)) {
-          setError('The voice connection dropped.');
+          setError(t('call.connectionDropped'));
           void end();
         }
       };
@@ -220,10 +214,7 @@ export function useVoice(
           if (data.type === 'response.output_audio_transcript.done')
             current.transcript.push(`Dot: ${data.transcript}`);
         }
-        if (data.type === 'error')
-          setError(
-            'The voice provider reported a session error. End the call and retry.',
-          );
+        if (data.type === 'error') setError(t('call.sessionError'));
         if (
           data.type !== 'response.function_call_arguments.done' ||
           data.name !== 'ask_compute' ||
@@ -302,7 +293,7 @@ export function useVoice(
       closeMedia();
       session.current = undefined;
       setStatus('idle');
-      setError(e instanceof Error ? e.message : 'Could not connect the call.');
+      setError(e instanceof Error ? e.message : t('call.connectionError'));
     } finally {
       if (attempt === generation.current) connecting.current = false;
     }

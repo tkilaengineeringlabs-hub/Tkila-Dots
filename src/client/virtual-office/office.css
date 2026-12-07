@@ -1,0 +1,204 @@
+.virtual-office {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 600px;
+  background: var(--canvas, #f6f4f7);
+  color: var(--text-primary, #292635);
+}
+.virtual-office:fullscreen {
+  height: 100vh;
+}
+.office-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.office-toolbar h2 {
+  margin: 5px 0;
+}
+.office-controls {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.virtual-office button {
+  cursor: pointer;
+  border: 1px solid #8b859c55;
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: var(--surface, transparent);
+  color: inherit;
+}
+.virtual-office button:hover,
+.virtual-office button[aria-pressed='true'] {
+  border-color: #a38ce3;
+  background: #a38ce322;
+}
+.office-body {
+  display: flex;
+  flex: 1;
+  min-height: 550px;
+}
+.office-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: #242436;
+}
+.office-canvas {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+.office-canvas canvas {
+  image-rendering: pixelated;
+}
+.office-hint {
+  position: absolute;
+  bottom: 8px;
+  left: 16px;
+  right: 16px;
+  color: #dfdbe9;
+  font-size: 11px;
+  pointer-events: none;
+}
+.office-panel {
+  width: 290px;
+  padding: 18px;
+  overflow: auto;
+  max-height: 75vh;
+  border-left: 1px solid #8b859c44;
+}
+.office-panel h3 {
+  margin: 8px 0 14px;
+}
+.office-panel h4 {
+  margin-bottom: 8px;
+}
+.office-panel p {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.office-panel select {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  background: var(--canvas);
+  color: inherit;
+}
+.office-roster {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.office-roster button {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  font-size: 11px;
+}
+.office-roster small {
+  opacity: 0.6;
+  max-width: 100%;
+  overflow: hidden;
+}
+.office-avatar {
+  width: 32px;
+  height: 48px;
+  background-size: 320px 192px;
+  image-rendering: pixelated;
+}
+.office-conversation {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 6px;
+}
+.office-picker {
+  position: absolute;
+  inset: 0;
+  background: #191725ef;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  overflow: auto;
+  color: #f3eefb;
+}
+.office-picker > div {
+  width: min(850px, 100%);
+}
+.office-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  margin: 24px 0;
+}
+.office-cards button {
+  text-align: left;
+  padding: 0;
+  overflow: hidden;
+}
+.office-cards strong,
+.office-cards small {
+  display: block;
+  margin: 10px 14px;
+}
+.office-cards small {
+  color: #c4bbd1;
+}
+.office-preview {
+  height: 150px;
+  overflow: hidden;
+}
+.office-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+@media (max-width: 900px) {
+  .office-body {
+    flex-direction: column;
+  }
+  .office-stage {
+    min-height: 450px;
+  }
+  .office-panel {
+    width: auto;
+    max-height: none;
+    border-left: 0;
+  }
+  .office-roster {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .office-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .office-picker {
+    position: fixed;
+  }
+  .office-toolbar {
+    padding-left: 45px;
+  }
+}
+.virtual-office .office-cards button {
+  display: block;
+  background: #302d43;
+  color: #f3eefb;
+}
+.virtual-office .office-preview {
+  width: 100%;
+}
+.virtual-office .office-picker > div > button {
+  background: #474057;
+  color: #fff;
+}
