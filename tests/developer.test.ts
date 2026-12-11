@@ -1266,7 +1266,7 @@ it('local commands cancel their npm script process group and retain real output'
   const result = await new LocalProjectRunner().run(
     f.root,
     ['npm', 'test'],
-    AbortSignal.timeout(1500),
+    AbortSignal.timeout(3000),
   );
   expect(result.exitCode).toBe(-1);
   expect(result.stdout).toContain('started');

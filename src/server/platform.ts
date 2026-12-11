@@ -3,6 +3,11 @@ import { DeveloperService } from './developer/service.js';
 import { AgentRunner } from './agent-runs/runner.js';
 import { lastValueFrom, toArray } from 'rxjs';
 import { ConnectorRegistry } from './connectors/registry.js';
+import { defaultEngineRegistry } from './engines/descriptors.js';
+import { EngineRouter } from './engines/router.js';
+import type { EngineRegistry } from './engines/contract.js';
+import { codexAdapter } from './engines/codex.js';
+import { openCodeAdapter } from './engines/opencode.js';
 import { ComputerService } from './computer-service.js';
 import { PageService } from './page-service.js';
 import { randomUUID } from 'node:crypto';
@@ -28,6 +33,8 @@ export class Platform {
   readonly developer: DeveloperService;
   readonly agentRunner: AgentRunner;
   readonly connectors: ConnectorRegistry;
+  readonly engines: EngineRegistry;
+  readonly engineRouter: EngineRouter;
   readonly pages: PageService;
   readonly computers: ComputerService;
   readonly intelligence?: CopilotKitIntelligence;
@@ -40,12 +47,63 @@ export class Platform {
     this.developer = new DeveloperService(workspace);
     this.connectors = new ConnectorRegistry(workspace, store, config);
     this.connectors.setDeveloper(this.developer);
-    workspace.runs.configure(this.connectors.google.vault);
-    workspace.runs.protectSecrets(
-      Object.entries(config)
-        .filter(([key]) => /key|secret|token/i.test(key))
-        .map(([, value]) => (typeof value === 'string' ? value : '')),
+    this.engines = defaultEngineRegistry(
+      { codex: codexAdapter, opencode: openCodeAdapter },
+      {
+        env: process.env,
+        resolveCredential: (reference) => this.engineCredential(reference),
+        opencodePath: config.opencodePath,
+        codexPath: config.codexPath,
+      },
     );
+    this.engineRouter = new EngineRouter({
+      engines: this.engines,
+      store: this.workspace.engines,
+      getContext: async (connectionId, signal) => {
+        const connection = this.workspace.engines.connection(connectionId);
+        if (!connection) throw new Error('Engine connection not found.');
+        if (!connection.enabled)
+          throw new Error('Engine connection is disabled.');
+        const credential = this.engineCredential(connection.credentialRef);
+        if (connection.credentialRef && !credential)
+          throw new Error('Engine connection credential is not available.');
+        return {
+          ownerId: this.workspace.ownerId,
+          connection,
+          credential,
+          signal,
+        };
+      },
+      onJobUpdate: async (jobId, patch) => {
+        this.workspace.engines.updateJob(jobId, patch);
+      },
+      onAttemptUpdate: async (attemptId, patch) => {
+        this.workspace.engines.updateAttempt(attemptId, patch);
+      },
+      onEvent: async (jobId, event, attemptId) => {
+        this.workspace.engines.addEvent(jobId, event, attemptId ?? null);
+      },
+      onCheckpoint: async (
+        jobId,
+        attemptId,
+        payload,
+        summary,
+        safeToResume,
+      ) => {
+        this.workspace.engines.addCheckpoint(jobId, attemptId, {
+          payload,
+          summary,
+          safeToResume,
+        });
+      },
+    });
+    const secrets = Object.entries(config)
+      .filter(([key]) => /key|secret|token/i.test(key))
+      .map(([, value]) => (typeof value === 'string' ? value : ''));
+    workspace.runs.configure(this.connectors.google.vault);
+    workspace.runs.protectSecrets(secrets);
+    workspace.engines.configure(this.connectors.google.vault);
+    workspace.engines.protectSecrets(secrets);
     for (const key of ['maxIterations', 'maxToolCalls', 'timeoutMs'] as const) {
       const value = config.agentRunLimits?.[key];
       if (value !== undefined && Number.isSafeInteger(value) && value > 0)
@@ -204,6 +262,19 @@ export class Platform {
       cors: { origin: [] },
     });
   }
+  /** Resolves engine credential references without exposing their values. */
+  engineCredential(reference: string | null): string | null {
+    if (!reference || !reference.startsWith('env:')) return null;
+    const name = reference.slice(4);
+    const configured: Record<string, string | undefined> = {
+      DEEPSEEK_API_KEY: this.config.deepseekApiKey,
+      JULES_API_KEY: this.config.julesApiKey,
+      NVIDIA_API_KEY: this.config.nvidiaApiKey,
+      OPENAI_API_KEY: this.config.apiKey,
+    };
+    return configured[name] ?? process.env[name] ?? null;
+  }
+
   /** Queue identity is shared by Tasks, Routines and the original DotAgent. */
   ensureTaskRun(task: Task) {
     if (

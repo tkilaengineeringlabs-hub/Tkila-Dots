@@ -16,6 +16,11 @@ export interface PlatformConfig extends WebConfig {
   model?: string;
   apiKey?: string;
   baseUrl: string;
+  opencodePath?: string;
+  codexPath?: string;
+  nvidiaApiKey?: string;
+  deepseekApiKey?: string;
+  julesApiKey?: string;
   computerSupervisorUrl?: string;
   computerSupervisorToken?: string;
   computerToken?: string;

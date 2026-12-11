@@ -1,4 +1,5 @@
 import { developerRoutes } from './developer/routes.js';
+import { engineRoutes } from './engine-routes.js';
 import { connectorRoutes, oauthCallback } from './connectors/routes.js';
 import { routineRoutes } from './routine-routes.js';
 import { RoutineScheduler } from './routine-scheduler.js';
@@ -91,6 +92,7 @@ export function createApp({
   });
   if (platform) {
     app.route('/api', developerRoutes(platform));
+    app.route('/api', engineRoutes(platform));
     app.delete('/api/dots/:id', async (c) => {
       const id = c.req.param('id');
       if (

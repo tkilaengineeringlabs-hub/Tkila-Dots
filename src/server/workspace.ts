@@ -5,6 +5,7 @@ import {
 import { DeveloperProjects } from './developer/store.js';
 import { AgentRunStore } from './agent-runs/store.js';
 import { ConnectorStore } from './connectors/store.js';
+import { EngineStore } from './engines/store.js';
 import { DotCapabilitiesStore } from './dot-capabilities.js';
 import {
   normalizeAppearance,
@@ -23,6 +24,7 @@ export class WorkspaceStore {
   readonly projects: DeveloperProjects;
   readonly runs: AgentRunStore;
   readonly connectors: ConnectorStore;
+  readonly engines: EngineStore;
   readonly pages: Pages;
   readonly capabilities: DotCapabilitiesStore;
   readonly computers: ComputerStore;
@@ -83,6 +85,7 @@ export class WorkspaceStore {
     this.projects = new DeveloperProjects(this.db, ownerId);
     this.runs = new AgentRunStore(this.db, ownerId);
     this.connectors = new ConnectorStore(this.db, ownerId);
+    this.engines = new EngineStore(this.db, ownerId);
     this.capabilities = new DotCapabilitiesStore(this.db);
     this.computers = new ComputerStore(this.db);
     this.pages = new Pages(this.db, (id) =>
@@ -225,6 +228,7 @@ export class WorkspaceStore {
         'thread_bindings',
       ])
         this.db.prepare(`DELETE FROM ${table} WHERE dotId=?`).run(id);
+      this.engines.deleteDotData(id);
       this.db.prepare('DELETE FROM dots WHERE id=?').run(id);
       this.db.prepare('UPDATE deleted_dots SET finished=1 WHERE id=?').run(id);
       this.db.exec('COMMIT');
