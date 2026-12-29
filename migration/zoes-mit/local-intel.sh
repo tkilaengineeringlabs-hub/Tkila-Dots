@@ -96,7 +96,12 @@ if [[ ! -f "$native/lib/libghostty-vt.a" || ! -f "$native/include/ghostty/vt.h" 
   (cd "$ghostty" && zig build -Demit-lib-vt=true -Demit-xcframework=false -Demit-macos-app=false -Dtarget=x86_64-macos -Doptimize=ReleaseFast --prefix "$native")
 fi
 [[ -f "$native/lib/libghostty-vt.a" && -f "$native/include/ghostty/vt.h" ]] || die 'No se produjeron la librería y headers nativos.'
-xcrun lipo -verify_arch x86_64 "$native/lib/libghostty-vt.a" || die 'La librería Ghostty no es Intel.'
+# Apple lipo treats every argument after -verify_arch as an architecture.
+lib="$native/lib/libghostty-vt.a"
+archs="$(xcrun lipo "$lib" -archs)" || die "No se pudo leer la arquitectura de $lib."
+printf 'Arquitecturas de Ghostty: %s\n' "$archs"
+xcrun lipo "$lib" -verify_arch x86_64 || die "Falló la verificación x86_64 de Ghostty (lipo informó: $archs)."
+printf '%s\n' 'Ghostty verificado para Intel. Compilando pocketd con Go…'
 
 # Cargo uses Metal runtime shaders instead of calling the Xcode Metal compiler.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
@@ -105,6 +110,7 @@ export CARGO_PROFILE_RELEASE_DEBUG=0
 export CGO_ENABLED=1
 export GOMAXPROCS="${GOMAXPROCS:-2}"
 (cd "$src/packages/pocketd" && go build -trimpath -o bin/pocketd ./cmd/pocketd)
+printf '%s\n' 'Compilando la aplicación de escritorio con Rust y Swift…'
 (cd "$src" && bash scripts/bundle-dev.sh --no-open)
 
 target="${CARGO_TARGET_DIR:-$src/packages/desktop/target}"
