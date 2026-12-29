@@ -1,0 +1,122 @@
+name: Tkila Dots V2 - macOS Intel preview
+
+on:
+  push:
+    branches: [migration/zoes-mit]
+    paths:
+      - .github/workflows/tkila-dots-v2-intel.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tkila-dots-v2-intel
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      UPSTREAM_COMMIT: f17a6c9ffd50ee49ac8d196fd05c675e31a850bf
+      LICENSE_BLOB: add7dec5c54a287c74b17c7b0f3d0eaf7ab1bfc3
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+    steps:
+      - name: Fetch the pinned MIT source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: usezoes/zoes
+          ref: f17a6c9ffd50ee49ac8d196fd05c675e31a850bf
+          path: upstream-mit
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Validate architecture and provenance
+        working-directory: upstream-mit
+        run: |
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$UPSTREAM_COMMIT"
+          test "$(git hash-object LICENSE)" = "$LICENSE_BLOB"
+          xcodebuild -version
+          rustc -V
+          df -h .
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: upstream-mit/packages/pocketd/go.mod
+          cache: false
+
+      - name: Install verified Zig for Intel
+        run: |
+          name=zig-x86_64-macos-0.17.0
+          archive="$RUNNER_TEMP/$name.tar.xz"
+          curl -fsSL --retry 3 "https://ziglang.org/download/0.17.0/$name.tar.xz" -o "$archive"
+          echo "4f9a1c5269aa17ebda5e6d3c2b89d6cbf36f7d2b22a0306e9ab98f25f95529c6  $archive" | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Verify Metal tools
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      - name: Build terminal library
+        working-directory: upstream-mit
+        run: |
+          zig version
+          bash scripts/build-ghostty.sh
+          df -h .
+
+      - name: Build agent service
+        working-directory: upstream-mit/packages/pocketd
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/pocketd" ./cmd/pocketd
+          "$RUNNER_TEMP/pocketd" --version
+
+      - name: Build desktop dev bundle
+        working-directory: upstream-mit
+        run: |
+          bash scripts/bundle-dev.sh --no-open
+          df -h .
+
+      - name: Package Intel evaluation build
+        working-directory: upstream-mit
+        run: |
+          stage="$RUNNER_TEMP/Tkila-Dots-V2-Intel"
+          mkdir -p "$stage"
+          ditto "packages/desktop/target/release/Zoes Dev.app" "$stage/Zoes Dev.app"
+          install -m 755 "$RUNNER_TEMP/pocketd" "$stage/pocketd"
+          codesign --force --sign - "$stage/pocketd"
+          lipo -verify_arch x86_64 "$stage/pocketd"
+          lipo -verify_arch x86_64 "$stage/Zoes Dev.app/Contents/MacOS/pocket-desktop"
+          codesign --verify --deep --strict "$stage/Zoes Dev.app"
+          cp LICENSE TRADEMARKS.md "$stage/"
+          cp packages/desktop/THIRD_PARTY.md "$stage/"
+          printf '%s\n' "$UPSTREAM_COMMIT" > "$stage/SOURCE_COMMIT.txt"
+          cat > "$stage/README.txt" <<'EOF'
+          Experimental internal evaluation of the original MIT snapshot.
+          This is NOT a branded Tkila release. The original development app
+          and copyright/trademark notices are retained for identification.
+          This build is ad-hoc signed, not notarized. Review the source,
+          third-party notices and component permissions before running it.
+          It includes the separate pocketd agent service binary. It does
+          not include AI subscriptions or credentials and installs nothing.
+          The runtime has not been tested on the user's particular Mac yet.
+          EOF
+          ditto -c -k --sequesterRsrc --keepParent "$stage" "$RUNNER_TEMP/Tkila-Dots-V2-Intel.zip"
+          ls -lh "$RUNNER_TEMP/Tkila-Dots-V2-Intel.zip"
+
+      - name: Save development ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: tkila-dots-v2-intel-preview
+          path: ${{ runner.temp }}/Tkila-Dots-V2-Intel.zip
+          if-no-files-found: error
+          retention-days: 7
